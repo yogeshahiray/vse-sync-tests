@@ -7,6 +7,7 @@ from collections import namedtuple
 from decimal import Decimal
 import math
 
+from vse_sync_pp.analyzers.analyzer import Config
 from vse_sync_pp.analyzers.phc2sys import (
     TimeErrorAnalyzer,
     TimeDeviationAnalyzer,
@@ -16,6 +17,7 @@ from vse_sync_pp.analyzers.phc2sys import (
 from .test_analyzer import AnalyzerTestBuilder
 
 TERR = namedtuple('TERR', ('timestamp', 'terror', 'state', 'delay'))
+TERRCNT = namedtuple('TERRCNT', ('timestamp', 'terror', 'state', 'delay', 'cnt'))
 
 
 class TestTimeErrorAnalyzer(TestCase, metaclass=AnalyzerTestBuilder):
@@ -681,3 +683,38 @@ class TestTimeDeviationAnalyzer(TestCase, metaclass=AnalyzerTestBuilder):
             },
         },
     )
+
+
+class TestTimeErrorAnalyzerSampleCount(TestCase):
+    """Test cases for cnt-aware sample count in vse_sync_pp.analyzers.phc2sys.TimeErrorAnalyzer"""
+
+    @staticmethod
+    def config(duration_min):
+        """Return a `Config` for `TimeErrorAnalyzer` under test"""
+        return Config(requirements='workload/RAN', parameters={
+            'time-error-limit/%': 100,
+            'transient-period/s': 0,
+            'min-test-duration/s': duration_min,
+        })
+
+    def test_few_rows_with_large_cnt_satisfy_minimum_sample_count(self):
+        """Rows aggregating many real samples (large 'cnt') satisfy the
+        minimum sample count even though there are few rows"""
+        # 5 rows spanning >= 1000s, with cnt=480 each: 5*480 - 1 = 2399
+        # effective samples, well over the 1000 minimum.
+        rows = tuple(
+            TERRCNT(Decimal(t * 300), 0, 's2', 0, 480) for t in range(5)
+        )
+        analyzer = TimeErrorAnalyzer(self.config(1000))
+        analyzer.collect(*rows)
+        self.assertTrue(analyzer.result)
+
+    def test_few_rows_without_cnt_fail_minimum_sample_count(self):
+        """Without a 'cnt' column, row count alone is used, as before"""
+        rows = tuple(
+            TERR(Decimal(t * 300), 0, 's2', 0) for t in range(5)
+        )
+        analyzer = TimeErrorAnalyzer(self.config(1000))
+        analyzer.collect(*rows)
+        self.assertFalse(analyzer.result)
+        self.assertEqual(analyzer.reason, "short test samples")

@@ -4,6 +4,7 @@ package validations
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/openshift-kni/vse-sync-tests/collection_tools/pkg/collectors/devices"
 	"github.com/openshift-kni/vse-sync-tests/collection_tools/pkg/utils"
@@ -20,7 +21,9 @@ type GNSSModule struct {
 }
 
 func (gnssModule *GNSSModule) Verify() error {
-	if gnssModule.Module != expectedModuleName {
+	// u-blox reports the ordering code variant as a suffix (ZED-F9T-00B,
+	// -01B, -10B, -20B, ...), all of which are ZED-F9T modules.
+	if !strings.HasPrefix(gnssModule.Module, expectedModuleName) {
 		return utils.NewInvalidEnvError(
 			fmt.Errorf("reported gnss module is not %s", expectedModuleName),
 		)

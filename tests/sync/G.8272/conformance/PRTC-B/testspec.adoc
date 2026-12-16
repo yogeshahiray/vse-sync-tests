@@ -1,0 +1,37 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= G.8272 conformance PRTC-B
+
+https://www.itu.int/rec/T-REC-G.8272/en[G.8272] defines two PRTC accuracy
+classes, A and B. The specific class a given hardware platform meets
+depends on its actual measured performance, which may vary by platform.
+This is not a measurement in its own right: it is a derived, overall
+verdict summarizing every individual G.8272 PRTC-B test (time error, time
+deviation, maximum time interval error, across every observation point) run
+in this test session.
+
+== Goal
+
+Declare whether the system under test meets the overall
+https://www.itu.int/rec/T-REC-G.8272/en[PRTC-B] accuracy class, based on
+the results of every PRTC-B test run in this session.
+
+== Scope
+
+* Aggregate only the PRTC-B test results from this session
+
+== Out of scope
+
+* The individual PRTC-B tests themselves (see their own test specifications)
+* Any class not evaluated in this session
+
+== Acceptance criteria
+
+1. Every PRTC-B test run in this session passed
+
+== Test procedure
+
+1. Run every applicable PRTC-B test under `sync/G.8272`
+2. Declare the system meets PRTC-B only if all of them passed

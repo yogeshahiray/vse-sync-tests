@@ -119,7 +119,8 @@ class Analyzer():
             self._timestamp = self._analysis.pop('timestamp', None)
             self._duration = self._analysis.pop('duration', None)
 
-    def _timestamp_from_dec(self, dec):
+    @staticmethod
+    def _timestamp_from_dec(dec):
         """Return an absolute timestamp or decimal timestamp from `dec`.
 
         If `dec` is large enough to represent 2023 (the year this was coded),
@@ -254,6 +255,16 @@ class TimeErrorAnalyzerBase(Analyzer):
                 idx += 1
         return super().prepare(rows[idx:])
 
+    def _sample_count(self, data):
+        """Return the number of samples `data` represents, for the minimum
+        sample count check.
+
+        Derived classes may override this where a row in `data` can
+        represent more than one underlying sample, e.g. where samples have
+        been aggregated into periodic summaries upstream of this analyzer.
+        """
+        return len(data) - 1
+
     def test(self, data):
         if len(data) == 0:
             return ("error", "no data")
@@ -265,7 +276,7 @@ class TimeErrorAnalyzerBase(Analyzer):
             return (False, "unacceptable time error")
         if data.iloc[-1].timestamp - data.iloc[0].timestamp < self._duration_min:
             return (False, "short test duration")
-        if len(data) - 1 < self._duration_min:
+        if self._sample_count(data) < self._duration_min:
             return (False, "short test samples")
         return (True, None)
 

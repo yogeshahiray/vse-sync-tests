@@ -52,7 +52,7 @@ var _ = Describe("GetGPSNav", func() {
 			expectedInput := "echo '<UBXMonVer>';ubxtool -t -p MON-VER -P 29.20;echo '</UBXMonVer>';"
 			expectedInput += "echo '<UBXVersion>';ubxtool -V;echo '</UBXVersion>';"
 			expectedInput += "echo '<GPSDVersion>';gpsd --version;echo '</GPSDVersion>';"
-			expectedInput += "echo '<GNSSDevices>';ls -1 /dev | grep gnss;echo '</GNSSDevices>';"
+			expectedInput += "echo '<GNSSDevices>';ls -1 /dev | grep -E \"gnss|ttyACM\" || echo;echo '</GNSSDevices>';"
 
 			expectedOutput := strings.Join([]string{
 				"<UBXMonVer>",
@@ -94,6 +94,90 @@ var _ = Describe("GetGPSNav", func() {
 			Expect(gpsInfo.UBXVersion).To(Equal("3.25.1~dev"))
 			Expect(gpsInfo.GPSDVersion).To(Equal("3.25.1~dev (revision release-3.25-109-g1a04cfab8)"))
 			Expect(gpsInfo.GNSSDevices).To(Equal([]string{"/dev/gnss0"}))
+		})
+
+		It("should return an external receiver as a GNSS device", func() {
+			expectedInput := "echo '<UBXMonVer>';ubxtool -t -p MON-VER -P 29.20;echo '</UBXMonVer>';"
+			expectedInput += "echo '<UBXVersion>';ubxtool -V;echo '</UBXVersion>';"
+			expectedInput += "echo '<GPSDVersion>';gpsd --version;echo '</GPSDVersion>';"
+			expectedInput += "echo '<GNSSDevices>';ls -1 /dev | grep -E \"gnss|ttyACM\" || echo;echo '</GNSSDevices>';"
+
+			expectedOutput := strings.Join([]string{
+				"<UBXMonVer>",
+				"1689260332.4728",
+				"UBX-MON-VER:",
+				"  swVersion EXT CORE 1.00 (3fda8e)",
+				"  hwVersion 00190000",
+				"  extension ROM BASE 0x118B2060",
+				"  extension FWVER=TIM 2.20",
+				"  extension PROTVER=29.20",
+				"  extension MOD=ZED-F9T",
+				"  extension GPS;GLO;GAL;BDS",
+				"  extension SBAS;QZSS",
+				"  extension NAVIC",
+				"",
+				"</UBXMonVer>",
+				"<UBXVersion>",
+				"ubxtool: Version 3.25.1~dev",
+				"</UBXVersion>",
+				"<GPSDVersion>",
+				"gpsd: 3.25.1~dev (revision release-3.25-109-g1a04cfab8)",
+				"</GPSDVersion>",
+				"<GNSSDevices>",
+				"ttyACM0",
+				"</GNSSDevices>",
+				"",
+			}, "\n")
+			response[expectedInput] = []byte(expectedOutput)
+
+			ctx, err := clients.NewContainerContext(clientset, "TestNamespace", "Test", "TestContainer", "TestNodeName")
+			Expect(err).NotTo(HaveOccurred())
+
+			gpsInfo, err := devices.GetGPSVersions(ctx)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(gpsInfo.GNSSDevices).To(Equal([]string{"/dev/ttyACM0"}))
+		})
+
+		It("should return an empty device list when no GNSS device is present", func() {
+			expectedInput := "echo '<UBXMonVer>';ubxtool -t -p MON-VER -P 29.20;echo '</UBXMonVer>';"
+			expectedInput += "echo '<UBXVersion>';ubxtool -V;echo '</UBXVersion>';"
+			expectedInput += "echo '<GPSDVersion>';gpsd --version;echo '</GPSDVersion>';"
+			expectedInput += "echo '<GNSSDevices>';ls -1 /dev | grep -E \"gnss|ttyACM\" || echo;echo '</GNSSDevices>';"
+
+			expectedOutput := strings.Join([]string{
+				"<UBXMonVer>",
+				"1689260332.4728",
+				"UBX-MON-VER:",
+				"  swVersion EXT CORE 1.00 (3fda8e)",
+				"  hwVersion 00190000",
+				"  extension ROM BASE 0x118B2060",
+				"  extension FWVER=TIM 2.20",
+				"  extension PROTVER=29.20",
+				"  extension MOD=ZED-F9T",
+				"  extension GPS;GLO;GAL;BDS",
+				"  extension SBAS;QZSS",
+				"  extension NAVIC",
+				"",
+				"</UBXMonVer>",
+				"<UBXVersion>",
+				"ubxtool: Version 3.25.1~dev",
+				"</UBXVersion>",
+				"<GPSDVersion>",
+				"gpsd: 3.25.1~dev (revision release-3.25-109-g1a04cfab8)",
+				"</GPSDVersion>",
+				"<GNSSDevices>",
+				"",
+				"</GNSSDevices>",
+				"",
+			}, "\n")
+			response[expectedInput] = []byte(expectedOutput)
+
+			ctx, err := clients.NewContainerContext(clientset, "TestNamespace", "Test", "TestContainer", "TestNodeName")
+			Expect(err).NotTo(HaveOccurred())
+
+			gpsInfo, err := devices.GetGPSVersions(ctx)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(gpsInfo.GNSSDevices).To(BeEmpty())
 		})
 	})
 })

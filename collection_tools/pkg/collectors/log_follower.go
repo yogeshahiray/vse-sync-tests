@@ -150,7 +150,7 @@ func (logs *LogsCollector) writeToLogFile() {
 	logs.wg.Add(1)
 	defer logs.wg.Done()
 
-	fileHandle, err := os.OpenFile(logs.logsOutputFileName, os.O_CREATE|os.O_WRONLY, logFilePermissions)
+	fileHandle, err := os.OpenFile(logs.logsOutputFileName, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, logFilePermissions)
 	utils.IfErrorExitOrPanic(err)
 
 	defer fileHandle.Close()

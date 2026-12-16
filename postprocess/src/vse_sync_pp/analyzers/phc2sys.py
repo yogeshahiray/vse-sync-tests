@@ -13,6 +13,15 @@ class TimeErrorAnalyzer(TimeErrorAnalyzerBase):
     parser = id_
     locked = frozenset({'s2'})
 
+    def _sample_count(self, data):
+        # A 'logReduce: enhanced' summary row aggregates many real phc2sys
+        # clock updates into one row (see parsers.phc2sys.TimeErrorParser):
+        # count those, rather than the rows, where that information is
+        # available.
+        if 'cnt' in data:
+            return data.cnt.sum() - 1
+        return super()._sample_count(data)
+
     def test(self, data):
         return self._check_missing_samples(data, *super().test(data))
 

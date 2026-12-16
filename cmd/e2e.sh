@@ -33,9 +33,11 @@ ENVJSONRAW="$ARTEFACTDIR/env.json.raw"
 ENVJSON="$DATADIR/env.json"
 DEVJSON="$DATADIR/dev.json"
 TESTJSON="$ARTEFACTDIR/test.json"
+CONFORMANCEJSON="$ARTEFACTDIR/conformance.json"
 
 ENVJUNIT="$ARTEFACTDIR/env.junit"
 TESTJUNIT="$ARTEFACTDIR/test.junit"
+CONFORMANCEJUNIT="$ARTEFACTDIR/conformance.junit"
 FULLJUNIT="$OUTPUTDIR/sync_test_report.xml"
 
 # defaults
@@ -44,6 +46,18 @@ NAMESPACE=openshift-ptp
 NODE_NAME="$PTPNODENAME"
 DIFF_LOG=0
 TEST_MODE="${PTPTESTMODE:-gm}" # Options: "gm" (T-GM), "bc" (boundary clock)
+
+# The analysis code (postprocess/testdrive) requires Python >= 3.7 and the
+# numpy/scipy/matplotlib/pandas packages. Prefer the repo's virtualenv
+# when present: the system python3 may be too old (e.g. RHEL 8 ships 3.6).
+# The venv is also prepended to PATH because testdrive executes the
+# testimpl.py scripts through their "#!/usr/bin/env python3" shebangs.
+PYTHON3=python3
+if [ -x "$TESTROOT/venv/bin/python3" ]; then
+    PYTHON3="$TESTROOT/venv/bin/python3"
+    PATH="$TESTROOT/venv/bin:$PATH"
+    export PATH
+fi
 
 usage() {
     cat - <<EOF
@@ -231,7 +245,7 @@ verify_env(){
     if [ $verify_status -gt 0 ]; then
         echo "WARNING: env verify failed (exit code $verify_status), continuing with data collection" >&2
         cat $ENVJSONRAW >&2
-    elif ! jq -s -c "$junit_template" < $ENVJSONRAW > $ENVJSON 2>/dev/null; then
+    elif ! grep -v '^time=' $ENVJSONRAW | jq -s -c "$junit_template" > $ENVJSON 2>/dev/null; then
         echo "WARNING: env verify produced invalid JSON, continuing with data collection" >&2
         cat $ENVJSONRAW >&2
     fi
@@ -310,16 +324,17 @@ analyse_data() {
 
     # Get primary interface name for PTP4L tests (already validated in verify_env)
     PRIMARY_INTERFACE_NAME=$(jq -r '.[] | select(.primary == true).name' $DEVJSON)
+    PRIMARY_PTP_DEV=$(jq -r '.[] | select(.primary == true).ptp_dev' $DEVJSON)
 
     # Only process GNSS data for T-GM mode (BC doesn't use GNSS constellation tests)
     if [ "$TEST_MODE" = "gm" ]; then
-        PYTHONPATH=$PPPATH python3 -m vse_sync_pp.demux $COLLECTED_DATA_FILE 'gnss/time-error' > $GNSS_DEMUXED_PATH
+        PYTHONPATH=$PPPATH $PYTHON3 -m vse_sync_pp.demux $COLLECTED_DATA_FILE 'gnss/time-error' > $GNSS_DEMUXED_PATH
     fi
 
     # DPLL time error data is taken from the linuxptp-daemon's own DPLL
     # monitoring logs (the DPLL netlink collector is opt-in only).
-    PYTHONPATH=$PPPATH python3 -m vse_sync_pp.dplllog $PTP_DAEMON_LOGFILE --interface="$PRIMARY_INTERFACE_NAME" > $DPLL_DEMUXED_PATH
-    PYTHONPATH=$PPPATH python3 -m vse_sync_pp.demux $COLLECTED_DATA_FILE 'phc/gm-settings' > $PHC_DEMUXED_PATH
+    PYTHONPATH=$PPPATH $PYTHON3 -m vse_sync_pp.dplllog $PTP_DAEMON_LOGFILE --interface="$PRIMARY_INTERFACE_NAME" > $DPLL_DEMUXED_PATH
+    PYTHONPATH=$PPPATH $PYTHON3 -m vse_sync_pp.demux $COLLECTED_DATA_FILE 'phc/gm-settings' > $PHC_DEMUXED_PATH
 
     # Create test configuration based on selected mode
     cat <<EOF > $ARTEFACTDIR/testdrive_config.json
@@ -329,6 +344,8 @@ EOF
     if [ "$TEST_MODE" = "gm" ]; then
         cat <<EOF >> $ARTEFACTDIR/testdrive_config.json
 ["sync/G.8272/time-error-in-locked-mode/PHC-to-SYS/RAN/testimpl.py", "$PTP_DAEMON_LOGFILE"]
+["sync/G.8272/time-error-in-locked-mode/Constellation-to-PHC/PRTC-A/testimpl.py", "$GNSS_DEMUXED_PATH", "$DPLL_DEMUXED_PATH", "$PTP_DAEMON_LOGFILE", "$PRIMARY_PTP_DEV", "$PRIMARY_INTERFACE_NAME"]
+["sync/G.8272/time-error-in-locked-mode/Constellation-to-PHC/PRTC-B/testimpl.py", "$GNSS_DEMUXED_PATH", "$DPLL_DEMUXED_PATH", "$PTP_DAEMON_LOGFILE", "$PRIMARY_PTP_DEV", "$PRIMARY_INTERFACE_NAME"]
 ["sync/G.8272/time-error-in-locked-mode/Constellation-to-GNSS-receiver/PRTC-A/testimpl.py", "$GNSS_DEMUXED_PATH"]
 ["sync/G.8272/time-error-in-locked-mode/Constellation-to-GNSS-receiver/PRTC-B/testimpl.py", "$GNSS_DEMUXED_PATH"]
 ["sync/G.8272/wander-TDEV-in-locked-mode/Constellation-to-GNSS-receiver/PRTC-A/testimpl.py", "$GNSS_DEMUXED_PATH"]
@@ -365,7 +382,7 @@ EOF
         add_phc_tests $row
     done
 
-    env PYTHONPATH=$TDPATH:$PPPATH:$TESTCOMMONPATH python3 -m testdrive.run --basedir="$ANALYSERPATH/tests" --imagedir="$PLOTDIR" "$BASEURL_TEST_IDS" $ARTEFACTDIR/testdrive_config.json
+    env PYTHONPATH=$TDPATH:$PPPATH:$TESTCOMMONPATH $PYTHON3 -m testdrive.run --basedir="$ANALYSERPATH/tests" --imagedir="$PLOTDIR" "$BASEURL_TEST_IDS" $ARTEFACTDIR/testdrive_config.json
 
     popd >/dev/null 2>&1
 }
@@ -375,7 +392,7 @@ create_junit() {
     # are non-fatal, so the environment suite is omitted from the report.
     if [ -s $ENVJSON ]; then
         cat $ENVJSON | \
-            env PYTHONPATH=$TDPATH python3 -m testdrive.junit.create --hostname="$CLUSTER_UNDER_TEST" --baseurl-ids="$BASEURL_ENV_IDS" --baseurl-specs="$BASEURL_SPECS" --prettify "Environment" - \
+            env PYTHONPATH=$TDPATH $PYTHON3 -m testdrive.junit.create --hostname="$CLUSTER_UNDER_TEST" --baseurl-ids="$BASEURL_ENV_IDS" --baseurl-specs="$BASEURL_SPECS" --prettify "Environment" - \
             > $ENVJUNIT
     else
         rm -f $ENVJUNIT
@@ -389,10 +406,25 @@ create_junit() {
     esac
 
     cat $TESTJSON | \
-        env PYTHONPATH=$TDPATH python3 -m testdrive.junit.create --hostname="$CLUSTER_UNDER_TEST" --baseurl-ids="$BASEURL_TEST_IDS" --baseurl-specs="$BASEURL_SPECS" --prettify "$test_suite_name" - \
+        env PYTHONPATH=$TDPATH $PYTHON3 -m testdrive.junit.create --hostname="$CLUSTER_UNDER_TEST" --baseurl-ids="$BASEURL_TEST_IDS" --baseurl-specs="$BASEURL_SPECS" --prettify "$test_suite_name" - \
         > $TESTJUNIT
 
-    env PYTHONPATH=$TDPATH python3 -m testdrive.junit.merge --prettify $ARTEFACTDIR/*.junit > $FULLJUNIT
+    # Overall PRTC-A/PRTC-B conformance verdict, derived from the G.8272
+    # test results above: only applicable in T-GM mode.
+    if [ "$TEST_MODE" = "gm" ]; then
+        PYTHONPATH=$PPPATH $PYTHON3 -m vse_sync_pp.conformance "$TESTJSON" --baseurl="$BASEURL_TEST_IDS" > $CONFORMANCEJSON
+        if [ -s $CONFORMANCEJSON ]; then
+            cat $CONFORMANCEJSON | \
+                env PYTHONPATH=$TDPATH $PYTHON3 -m testdrive.junit.create --hostname="$CLUSTER_UNDER_TEST" --baseurl-ids="$BASEURL_TEST_IDS" --baseurl-specs="$BASEURL_SPECS" --prettify "PRTC Conformance" - \
+                > $CONFORMANCEJUNIT
+        else
+            rm -f $CONFORMANCEJUNIT
+        fi
+    else
+        rm -f $CONFORMANCEJUNIT
+    fi
+
+    env PYTHONPATH=$TDPATH $PYTHON3 -m testdrive.junit.merge --prettify $ARTEFACTDIR/*.junit > $FULLJUNIT
 }
 
 create_pdf() {
@@ -425,6 +457,10 @@ create_pdf() {
             "baseurl": "${BASEURL_TEST_IDS}"
         },
         "T-BC/T-TSC Tests": {
+            "repository": "vse-sync-test.git",
+            "baseurl": "${BASEURL_TEST_IDS}"
+        },
+        "PRTC Conformance": {
             "repository": "vse-sync-test.git",
             "baseurl": "${BASEURL_TEST_IDS}"
         }

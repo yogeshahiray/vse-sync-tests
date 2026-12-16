@@ -87,8 +87,12 @@ func init() {
 				Trim:    true,
 			},
 			{
-				Key:     "GNSSDevices",
-				Command: "ls -1 /dev | grep gnss", // using grep so we just get an empty string if there is nothing
+				Key: "GNSSDevices",
+				// E810 internal receivers show up as /dev/gnss*, external ones
+				// (e.g. u-blox ZED-F9T over USB, served by gpsd) as /dev/ttyACM*.
+				// The "|| echo" keeps at least one (empty) line between the tags so
+				// the result can be extracted even when no device is present.
+				Command: "ls -1 /dev | grep -E \"gnss|ttyACM\" || echo",
 				Trim:    true,
 			},
 		},
