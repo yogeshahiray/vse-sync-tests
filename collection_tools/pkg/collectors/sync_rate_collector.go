@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 
 	log "github.com/sirupsen/logrus"
 
@@ -36,6 +37,16 @@ type SyncRateCollector struct {
 	daemonCtx  clients.ExecContext
 	ports      map[string]int             // interface -> ptp4l port number
 	harvested  map[string]harvestProgress // interface -> capture-file progress
+	// harvestMu serializes a poll's read-harvest-update cycle over harvested.
+	// The runner allows up to maxRunningPolls overlapping Poll() goroutines
+	// per collector so one slow poll doesn't block the next; as the capture
+	// files grow over a long test, a harvest can occasionally take longer
+	// than the poll interval, so two goroutines can genuinely run
+	// concurrently here. Without this lock they can both read the same
+	// stale skip values, independently re-harvest the same newly-captured
+	// packets, and both write them out -- observed as exact duplicate
+	// samples (same timestamp and sequence ID) in long-running captures.
+	harvestMu sync.Mutex
 }
 
 // Start discovers the live master ports and launches a continuous tcpdump
@@ -77,6 +88,9 @@ func (s *SyncRateCollector) Start() error {
 // every live master port
 func syncRatePoller(s *SyncRateCollector) func() (callbacks.OutputType, error) {
 	return func() (callbacks.OutputType, error) {
+		s.harvestMu.Lock()
+		defer s.harvestMu.Unlock()
+
 		capture := &devices.SyncRateCapture{
 			SyncSamples:      make([]*devices.SyncMessageSample, 0),
 			AnnounceSamples:  make([]*devices.AnnounceMessageSample, 0),
