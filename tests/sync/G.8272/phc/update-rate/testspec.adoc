@@ -1,0 +1,44 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= PHC Synchroniser Offset Update Rate
+
+IMPORTANT: It is critical to note that the results of this test are only valid
+when both the test environment and the System Under Test (SUT) have been
+independently validated. While requirements on their acceptability are not
+defined here, it is noted that they include timestamping accuracy.
+
+== Goal
+
+Verify that the PHC synchroniser (`ts2phc`, which disciplines the PTP
+Hardware Clock from the GNSS reference) updates its offset measurement at
+least once per second throughout the test.
+
+== Scope
+
+* `ts2phc` PHC-to-reference offset update cadence, as reported in its own
+  log output
+
+== Out of scope
+
+* Independent validation of the test environment
+* Independent validation of the SUT
+* Provision SUT
+* The magnitude of the reported offset (see the time-error tests)
+* `phc2sys` (PHC-to-system-clock) update cadence
+
+== Acceptance criteria
+
+. Per PHC Status Monitoring requirements (`10.4`), the PHC synchroniser must
+  update its offset measurement at least once per second.
+. The interval between consecutive offset measurements logged by `ts2phc`
+  must not exceed one second at any point during the test.
+
+== Test procedure
+
+. Capture `ts2phc` log output for the duration of the test
+. Extract the timestamp of every offset measurement logged by `ts2phc`
+. Compute the interval between consecutive offset measurements
+. Ensure no observed interval exceeds the configured maximum, for at least
+  the minimum test duration

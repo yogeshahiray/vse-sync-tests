@@ -10,7 +10,8 @@ import math
 from vse_sync_pp.analyzers.ts2phc import (
     TimeErrorAnalyzer,
     TimeDeviationAnalyzer,
-    MaxTimeIntervalErrorAnalyzer
+    MaxTimeIntervalErrorAnalyzer,
+    UpdateRateAnalyzer,
 )
 
 from .test_analyzer import AnalyzerTestBuilder
@@ -445,6 +446,178 @@ class TestMaxTimeIntervalErrorAnalyzer(TestCase, metaclass=AnalyzerTestBuilder):
                     'mean': 0,
                     'stddev': 0,
                     'variance': 0,
+                },
+            },
+        },
+    )
+
+
+class TestUpdateRateAnalyzer(TestCase, metaclass=AnalyzerTestBuilder):
+    """Test cases for vse_sync_pp.analyzers.ts2phc.UpdateRateAnalyzer"""
+    constructor = UpdateRateAnalyzer
+    id_ = 'ts2phc/update-rate'
+    parser = 'ts2phc/time-error'
+    expect = (
+        {
+            'requirements': None,
+            'parameters': {
+                'max-update-interval/s': 1,
+                'tolerance/%': 0,
+                'min-test-duration/s': 4,
+            },
+            'rows': (),
+            'result': "error",
+            'reason': "no data",
+            'timestamp': None,
+            'duration': None,
+            'analysis': {},
+        },
+        {
+            'requirements': None,
+            'parameters': {
+                'max-update-interval/s': 1,
+                'tolerance/%': 0,
+                'min-test-duration/s': 4,
+            },
+            'rows': (
+                TERR(Decimal(0), 0, 's2'),
+            ),
+            'result': False,
+            'reason': "insufficient samples",
+            'timestamp': Decimal(0),
+            'duration': Decimal(0),
+            'analysis': {
+                'max-update-interval/s': 1,
+                'tolerance/%': 0,
+                'interval': {},
+            },
+        },
+        {
+            'requirements': None,
+            'parameters': {
+                'max-update-interval/s': 1,
+                'tolerance/%': 0,
+                'min-test-duration/s': 4,
+            },
+            'rows': (
+                TERR(Decimal(0), 0, 's2'),
+                TERR(Decimal(1), 0, 's2'),
+                TERR(Decimal(2), 0, 's2'),
+                # oops, window too short
+            ),
+            'result': False,
+            'reason': "short test duration",
+            'timestamp': Decimal(0),
+            'duration': Decimal(2),
+            'analysis': {
+                'max-update-interval/s': 1,
+                'tolerance/%': 0,
+                'interval': {
+                    'units': 's',
+                    'min': 1,
+                    'max': 1,
+                    'range': 0,
+                    'mean': 1,
+                    'stddev': 0,
+                    'variance': 0,
+                },
+            },
+        },
+        {
+            'requirements': None,
+            'parameters': {
+                'max-update-interval/s': 1,
+                'tolerance/%': 0,
+                'min-test-duration/s': 4,
+            },
+            'rows': (
+                TERR(Decimal(0), 0, 's2'),
+                TERR(Decimal(1), 0, 's2'),
+                # oops, gap exceeds the configured maximum
+                TERR(Decimal('2.5'), 0, 's2'),
+                TERR(Decimal('3.5'), 0, 's2'),
+                TERR(Decimal('4.5'), 0, 's2'),
+            ),
+            'result': False,
+            'reason': "offset update interval exceeded 1.0s",
+            'timestamp': Decimal(0),
+            'duration': Decimal('4.5'),
+            'analysis': {
+                'max-update-interval/s': 1,
+                'tolerance/%': 0,
+                'interval': {
+                    'units': 's',
+                    'min': 1.0,
+                    'max': 1.5,
+                    'range': 0.5,
+                    'mean': 1.125,
+                    'stddev': 0.25,
+                    'variance': 0.062,
+                },
+            },
+        },
+        {
+            'requirements': None,
+            'parameters': {
+                'max-update-interval/s': 1,
+                'tolerance/%': 0,
+                'min-test-duration/s': 4,
+            },
+            'rows': (
+                TERR(Decimal(0), 0, 's2'),
+                TERR(Decimal(1), 0, 's2'),
+                TERR(Decimal(2), 0, 's2'),
+                TERR(Decimal(3), 0, 's2'),
+                TERR(Decimal(4), 0, 's2'),
+            ),
+            'result': True,
+            'reason': None,
+            'timestamp': Decimal(0),
+            'duration': Decimal(4),
+            'analysis': {
+                'max-update-interval/s': 1,
+                'tolerance/%': 0,
+                'interval': {
+                    'units': 's',
+                    'min': 1,
+                    'max': 1,
+                    'range': 0,
+                    'mean': 1,
+                    'stddev': 0,
+                    'variance': 0,
+                },
+            },
+        },
+        {
+            'requirements': None,
+            'parameters': {
+                'max-update-interval/s': 1,
+                'tolerance/%': 10,
+                'min-test-duration/s': 4,
+            },
+            'rows': (
+                TERR(Decimal(0), 0, 's2'),
+                TERR(Decimal(1), 0, 's2'),
+                # small jitter beyond 1s, absorbed by the 10% tolerance
+                TERR(Decimal('2.05'), 0, 's2'),
+                TERR(Decimal('3.05'), 0, 's2'),
+                TERR(Decimal('4.05'), 0, 's2'),
+            ),
+            'result': True,
+            'reason': None,
+            'timestamp': Decimal(0),
+            'duration': 4.05,
+            'analysis': {
+                'max-update-interval/s': 1,
+                'tolerance/%': 10,
+                'interval': {
+                    'units': 's',
+                    'min': 1.0,
+                    'max': 1.05,
+                    'range': 0.05,
+                    'mean': 1.012,
+                    'stddev': 0.025,
+                    'variance': 0.001,
                 },
             },
         },

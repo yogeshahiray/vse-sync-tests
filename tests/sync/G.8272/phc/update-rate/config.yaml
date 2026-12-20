@@ -1,0 +1,6 @@
+---
+display_name: "Verify PHC synchroniser updates its offset measurement at least once per second"
+parameters:
+  max-update-interval/s: 1
+  tolerance/%: 5
+  min-test-duration/s: 60
