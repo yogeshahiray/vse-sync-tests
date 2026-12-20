@@ -1,0 +1,53 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= PTP Announce Message Transmission Rate
+
+IMPORTANT: It is critical to note that the results of this test are only valid
+when both the test environment and the System Under Test (SUT) have been
+independently validated. While requirements on their acceptability are not
+defined here, it is noted that they include timestamping accuracy.
+
+== Goal
+
+Verify that the PTP engine transmits Announce messages at the configured
+rate on every active master port.
+
+== Scope
+
+* T-GM Announce message transmission rate, as observed on the wire, on every
+  port currently acting as a PTP master (link up and `portState` `MASTER`)
+
+== Out of scope
+
+* Independent validation of the test environment
+* Independent validation of the SUT
+* Provision SUT
+* Delay_Req/Delay_Resp or Sync message rates
+* Downstream reception of Announce messages by a PTP client
+* BMCA behaviour driven by Announce message content
+
+== Acceptance criteria
+
+. Per https://www.itu.int/rec/T-REC-G.8275.1-202211-I/e[G.8275.1 section 6.2],
+  the PTP engine must transmit Announce messages at the configured rate. The
+  default rate is 8 messages per second (`logAnnounceInterval = -3`) per port.
+. The interval between consecutive Announce messages observed on each active
+  master port must remain within tolerance of the configured interval
+  throughout the test.
+
+== Test procedure
+
+. Identify every PTP port configured as master in the running `ptp4l`
+  configuration
+. Determine which of those ports are actually active: link up
+  (`/sys/class/net/<iface>/carrier`) and reported `portState: MASTER` via
+  `pmc GET PORT_DATA_SET`
+. Capture PTP Announce messages (messageType 11) on each active master port
+  for the duration of the test
+. Compute the interval between consecutive Announce messages observed on
+  each port
+. Ensure every observed interval is within tolerance of the configured
+  Announce interval, on every active master port, for at least the minimum
+  test duration

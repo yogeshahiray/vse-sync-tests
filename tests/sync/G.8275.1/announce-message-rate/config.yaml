@@ -1,0 +1,6 @@
+---
+display_name: "Verify PTP Announce message transmission rate on master ports"
+parameters:
+  expected-interval/s: 0.125
+  tolerance/%: 10
+  min-test-duration/s: 60
