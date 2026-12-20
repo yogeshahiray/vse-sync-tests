@@ -4,3 +4,4 @@ parameters:
   expected-interval/s: 0.0625
   tolerance/%: 10
   min-test-duration/s: 60
+  max-outliers: 2

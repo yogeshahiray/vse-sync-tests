@@ -16,6 +16,7 @@ DEFAULT_PARAMS = {
     'expected-interval/s': 0.125,
     'tolerance/%': 10,
     'min-test-duration/s': 0.1,
+    'max-outliers': 0,
 }
 
 
@@ -51,6 +52,7 @@ class TestAnnounceRateAnalyzer(TestCase, metaclass=AnalyzerTestBuilder):
             'analysis': {
                 'expected-interval/s': 0.125,
                 'tolerance/%': 10.0,
+                'max-outliers': 0,
                 'interfaces': ['eth0'],
                 'interval': {
                     'eth0': {
@@ -58,6 +60,7 @@ class TestAnnounceRateAnalyzer(TestCase, metaclass=AnalyzerTestBuilder):
                         'range': 0.0, 'mean': 0.125, 'stddev': 0.0, 'variance': 0.0,
                     },
                 },
+                'outliers': {'eth0': 0},
             },
         },
         {
@@ -79,6 +82,7 @@ class TestAnnounceRateAnalyzer(TestCase, metaclass=AnalyzerTestBuilder):
             'analysis': {
                 'expected-interval/s': 0.125,
                 'tolerance/%': 10.0,
+                'max-outliers': 0,
                 'interfaces': ['eth0', 'eth1'],
                 'interval': {
                     'eth0': {
@@ -90,6 +94,7 @@ class TestAnnounceRateAnalyzer(TestCase, metaclass=AnalyzerTestBuilder):
                         'range': 0.35, 'mean': 0.3, 'stddev': 0.247, 'variance': 0.061,
                     },
                 },
+                'outliers': {'eth0': 0, 'eth1': 1},
             },
         },
         {
@@ -99,6 +104,7 @@ class TestAnnounceRateAnalyzer(TestCase, metaclass=AnalyzerTestBuilder):
                 'expected-interval/s': 0.125,
                 'tolerance/%': 10,
                 'min-test-duration/s': 1,
+                'max-outliers': 0,
             },
             'rows': (
                 ANNOUNCE(Decimal('0'), 'eth0', 1, 1),
@@ -112,6 +118,7 @@ class TestAnnounceRateAnalyzer(TestCase, metaclass=AnalyzerTestBuilder):
             'analysis': {
                 'expected-interval/s': 0.125,
                 'tolerance/%': 10.0,
+                'max-outliers': 0,
                 'interfaces': ['eth0'],
                 'interval': {
                     'eth0': {
@@ -119,6 +126,7 @@ class TestAnnounceRateAnalyzer(TestCase, metaclass=AnalyzerTestBuilder):
                         'range': 0.0, 'mean': 0.125, 'stddev': 0.0, 'variance': 0.0,
                     },
                 },
+                'outliers': {'eth0': 0},
             },
         },
         {
@@ -128,6 +136,7 @@ class TestAnnounceRateAnalyzer(TestCase, metaclass=AnalyzerTestBuilder):
                 'expected-interval/s': 0.125,
                 'tolerance/%': 10,
                 'min-test-duration/s': 0.01,
+                'max-outliers': 0,
             },
             'rows': (
                 ANNOUNCE(Decimal('0'), 'eth0', 1, 1),
@@ -142,6 +151,7 @@ class TestAnnounceRateAnalyzer(TestCase, metaclass=AnalyzerTestBuilder):
             'analysis': {
                 'expected-interval/s': 0.125,
                 'tolerance/%': 10.0,
+                'max-outliers': 0,
                 'interfaces': ['eth0', 'eth1'],
                 'interval': {
                     'eth0': {
@@ -150,6 +160,73 @@ class TestAnnounceRateAnalyzer(TestCase, metaclass=AnalyzerTestBuilder):
                     },
                     'eth1': {},
                 },
+                'outliers': {'eth0': 0, 'eth1': 0},
+            },
+        },
+        {
+            # a lone out-of-tolerance interval within max-outliers is tolerated
+            'requirements': None,
+            'parameters': {
+                'expected-interval/s': 0.125,
+                'tolerance/%': 10,
+                'min-test-duration/s': 0.1,
+                'max-outliers': 1,
+            },
+            'rows': (
+                ANNOUNCE(Decimal('0'), 'eth1', 2, 1),
+                ANNOUNCE(Decimal('0.125'), 'eth1', 2, 2),
+                ANNOUNCE(Decimal('0.6'), 'eth1', 2, 3),
+            ),
+            'result': True,
+            'reason': None,
+            'timestamp': Decimal('0'),
+            'duration': 0.6,
+            'analysis': {
+                'expected-interval/s': 0.125,
+                'tolerance/%': 10.0,
+                'max-outliers': 1,
+                'interfaces': ['eth1'],
+                'interval': {
+                    'eth1': {
+                        'units': 's', 'min': 0.125, 'max': 0.475,
+                        'range': 0.35, 'mean': 0.3, 'stddev': 0.247, 'variance': 0.061,
+                    },
+                },
+                'outliers': {'eth1': 1},
+            },
+        },
+        {
+            # a second out-of-tolerance interval beyond max-outliers still fails
+            'requirements': None,
+            'parameters': {
+                'expected-interval/s': 0.125,
+                'tolerance/%': 10,
+                'min-test-duration/s': 0.1,
+                'max-outliers': 1,
+            },
+            'rows': (
+                ANNOUNCE(Decimal('0'), 'eth1', 2, 1),
+                ANNOUNCE(Decimal('0.125'), 'eth1', 2, 2),
+                ANNOUNCE(Decimal('0.6'), 'eth1', 2, 3),
+                ANNOUNCE(Decimal('0.725'), 'eth1', 2, 4),
+                ANNOUNCE(Decimal('1.2'), 'eth1', 2, 5),
+            ),
+            'result': False,
+            'reason': 'Announce interval out of tolerance on: eth1',
+            'timestamp': Decimal('0'),
+            'duration': 1.2,
+            'analysis': {
+                'expected-interval/s': 0.125,
+                'tolerance/%': 10.0,
+                'max-outliers': 1,
+                'interfaces': ['eth1'],
+                'interval': {
+                    'eth1': {
+                        'units': 's', 'min': 0.125, 'max': 0.475,
+                        'range': 0.35, 'mean': 0.3, 'stddev': 0.202, 'variance': 0.041,
+                    },
+                },
+                'outliers': {'eth1': 2},
             },
         },
     )

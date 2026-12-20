@@ -35,7 +35,9 @@ rate on every active master port.
   default rate is 8 messages per second (`logAnnounceInterval = -3`) per port.
 . The interval between consecutive Announce messages observed on each active
   master port must remain within tolerance of the configured interval
-  throughout the test.
+  throughout the test, allowing a small number of isolated out-of-tolerance
+  intervals (`max-outliers`) to accommodate momentary capture artifacts
+  without masking a sustained problem.
 
 == Test procedure
 
