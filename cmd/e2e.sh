@@ -28,6 +28,7 @@ PTP_DAEMON_LOGFILE=$DATADIR/linuxptp-daemon-container.log
 GNSS_DEMUXED_PATH=$ARTEFACTDIR/gnss-terror.demuxed
 DPLL_DEMUXED_PATH=$ARTEFACTDIR/dpll-terror.demuxed
 PHC_DEMUXED_PATH=$ARTEFACTDIR/phc-class.demuxed
+SYNC_RATE_DEMUXED_PATH=$ARTEFACTDIR/sync-rate.demuxed
 
 ENVJSONRAW="$ARTEFACTDIR/env.json.raw"
 ENVJSON="$DATADIR/env.json"
@@ -268,12 +269,19 @@ collect_data(){
 
     # Only the primary interface needs a collector: DPLL data comes from the
     # linuxptp-daemon logs and the remaining tests analyse those logs.
+    # The SyncRate collector is opt-in and only meaningful on a T-GM, which
+    # is the only mode with active master ports to verify.
+    COLLECTORS=all
+    if [ "$TEST_MODE" = "gm" ]; then
+        COLLECTORS=all,SyncRate
+    fi
+
     declare -a collectorPids=()
     for row in $(jq -c .[] $DEVJSON); do
         if [ $(echo $row |  jq -r .primary) = true ]; then
             LOCAL_INTERFACE_NAME=$(echo $row |  jq -r .name)
             echo "Starting main collector for ${LOCAL_INTERFACE_NAME}"
-            go run main.go collect --interface="$LOCAL_INTERFACE_NAME" --nodeName="$NODE_NAME" --kubeconfig="$LOCAL_KUBECONFIG" --logs-output="$PTP_DAEMON_LOGFILE" --output="$COLLECTED_DATA_FILE" --use-analyser-format --duration=$DURATION --clock-type="$TEST_MODE" &
+            go run main.go collect --interface="$LOCAL_INTERFACE_NAME" --nodeName="$NODE_NAME" --kubeconfig="$LOCAL_KUBECONFIG" --logs-output="$PTP_DAEMON_LOGFILE" --output="$COLLECTED_DATA_FILE" --use-analyser-format --duration=$DURATION --clock-type="$TEST_MODE" --collector="$COLLECTORS" &
             collectorPids+=($!)
         fi
     done
@@ -329,6 +337,7 @@ analyse_data() {
     # Only process GNSS data for T-GM mode (BC doesn't use GNSS constellation tests)
     if [ "$TEST_MODE" = "gm" ]; then
         PYTHONPATH=$PPPATH $PYTHON3 -m vse_sync_pp.demux $COLLECTED_DATA_FILE 'gnss/time-error' > $GNSS_DEMUXED_PATH
+        PYTHONPATH=$PPPATH $PYTHON3 -m vse_sync_pp.demux $COLLECTED_DATA_FILE 'ptp4l/sync-rate' > $SYNC_RATE_DEMUXED_PATH
     fi
 
     # DPLL time error data is taken from the linuxptp-daemon's own DPLL
@@ -359,6 +368,7 @@ EOF
 ["sync/G.8272/wander-MTIE-in-locked-mode/1PPS-to-DPLL/PRTC-A/testimpl.py", "$DPLL_DEMUXED_PATH"]
 ["sync/G.8272/wander-MTIE-in-locked-mode/1PPS-to-DPLL/PRTC-B/testimpl.py", "$DPLL_DEMUXED_PATH"]
 ["sync/G.8272/phc/state-transitions/testimpl.py", "$PHC_DEMUXED_PATH"]
+["sync/G.8275.1/sync-message-rate/testimpl.py", "$SYNC_RATE_DEMUXED_PATH"]
 EOF
     fi
 

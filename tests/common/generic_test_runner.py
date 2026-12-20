@@ -51,11 +51,11 @@ def parser_accepts_interface(Parser):
 def uses_canonical_method(Parser):
     """Check if Parser uses canonical() method instead of parse().
 
-    Based on parser module - dpll, pmc, gnss use canonical().
+    Based on parser module - dpll, pmc, gnss, ptp4l_sync_rate use canonical().
     """
     module = Parser.__module__
     parser_name = module.split('.')[-1] if '.' in module else module
-    return parser_name in {'dpll', 'pmc', 'gnss'}
+    return parser_name in {'dpll', 'pmc', 'gnss', 'ptp4l_sync_rate'}
 
 
 def parser_needs_interface_cli(Parser):

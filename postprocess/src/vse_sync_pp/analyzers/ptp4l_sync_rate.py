@@ -1,0 +1,70 @@
+### SPDX-License-Identifier: GPL-2.0-or-later
+
+"""Analyze PTP Sync message transmission rate"""
+
+from .analyzer import Analyzer
+
+
+class SyncRateAnalyzer(Analyzer):
+    """Analyze the transmission rate of PTP Sync messages on master ports.
+
+    Verifies that Sync messages are transmitted at the configured rate
+    (G.8275.1 section 6.2: default 16 messages per second, logSyncInterval
+    = -4, i.e. an interval of 0.0625s) on every observed master port,
+    throughout the test.
+    """
+    id_ = 'ptp4l/sync-rate'
+    parser = id_
+
+    def __init__(self, config):
+        super().__init__(config)
+        self._expected_interval = config.parameter('expected-interval/s')
+        self._tolerance = config.parameter('tolerance/%') / 100
+        self._duration_min = config.parameter('min-test-duration/s')
+
+    def _bad_interfaces(self, data):
+        lo = self._expected_interval * (1 - self._tolerance)
+        hi = self._expected_interval * (1 + self._tolerance)
+        bad = []
+        for interface, group in data.groupby('interface'):
+            group = group.sort_values('timestamp')
+            if len(group) < 2:
+                bad.append(f'{interface} (insufficient samples)')
+                continue
+            intervals = group.timestamp.diff().dropna().astype(float)
+            if ((intervals < lo) | (intervals > hi)).any():
+                bad.append(interface)
+        return bad
+
+    def test(self, data):
+        if len(data) == 0:
+            return ('error', 'no data')
+
+        duration = float(data.timestamp.max() - data.timestamp.min())
+        if duration < self._duration_min:
+            return (False, 'short test duration')
+
+        bad_interfaces = self._bad_interfaces(data)
+        if bad_interfaces:
+            return (False, f'Sync interval out of tolerance on: {", ".join(sorted(bad_interfaces))}')
+
+        return (True, None)
+
+    def explain(self, data):
+        if len(data) == 0:
+            return {}
+
+        per_interface = {}
+        for interface, group in data.groupby('interface'):
+            group = group.sort_values('timestamp')
+            intervals = group.timestamp.diff().dropna().astype(float)
+            per_interface[interface] = self._statistics(intervals, 's') if len(intervals) else {}
+
+        return {
+            'timestamp': self._timestamp_from_dec(data.timestamp.min()),
+            'duration': float(data.timestamp.max() - data.timestamp.min()),
+            'expected-interval/s': self._expected_interval,
+            'tolerance/%': self._tolerance * 100,
+            'interfaces': sorted(data.interface.unique().tolist()),
+            'interval': per_interface,
+        }

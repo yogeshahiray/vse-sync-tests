@@ -22,7 +22,7 @@ into a single codebase.
 
 ### Test Specifications (`tests/`)
 
-Synchronization test cases organized by ITU-T standard (G.8272, G.8273.2).
+Synchronization test cases organized by ITU-T standard (G.8272, G.8273.2, G.8275.1).
 Each test case directory contains a `testspec.adoc` (specification) and `testimpl.py`
 (reference implementation). See [README.adoc](README.adoc) for the full test specification
 documentation.
@@ -32,6 +32,28 @@ documentation.
 Go application that collects synchronization data from a running OpenShift cluster.
 Connects to PTP-enabled nodes to gather DPLL, GNSS, PHC, and PTP4L data.
 See [collection_tools/README.md](collection_tools/README.md).
+
+#### PTP Sync message rate (G.8275.1)
+
+`tests/sync/G.8275.1/sync-message-rate` verifies that the PTP engine transmits
+Sync messages at the configured rate (default 16/s, `logSyncInterval = -4`) on
+every active master port. ptp4l does not log individual Sync transmissions,
+so the rate can only be confirmed by observing traffic on the wire:
+
+- The opt-in `SyncRate` collector (`collection_tools/pkg/collectors/sync_rate_collector.go`)
+  discovers which ports are genuinely acting as master by combining two
+  independent signals — link `carrier` state from sysfs and `portState`
+  reported by `pmc` — since either signal alone can be misleading.
+- It then runs `tcpdump` in a short-lived, privileged, host-networked debug
+  pod (`registry.redhat.io/rhel9/support-tools`) to capture Sync messages
+  (L2 PTP, ethertype `0x88f7`, messageType 0) on each live master port for
+  the duration of the test.
+- `postprocess`'s `ptp4l_sync_rate` parser/analyzer then checks that the
+  interval between consecutive Sync messages on every port stays within
+  tolerance of the configured rate throughout the test.
+
+Select it explicitly with `--collector=all,SyncRate` on the `collect`
+subcommand (already wired into `cmd/e2e.sh` for T-GM runs).
 
 ### Post-Processing (`postprocess/`)
 

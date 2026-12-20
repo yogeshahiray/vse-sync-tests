@@ -1,0 +1,6 @@
+---
+display_name: "Verify PTP Sync message transmission rate on master ports"
+parameters:
+  expected-interval/s: 0.0625
+  tolerance/%: 10
+  min-test-duration/s: 60
