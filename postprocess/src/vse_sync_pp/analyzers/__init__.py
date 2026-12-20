@@ -11,6 +11,8 @@ from . import (
     phc2sys,
     pmc,
     ptp4l,
+    ptp4l_sync_rate,
+    ptp4l_announce_rate,
 )
 
 ANALYZERS = {
@@ -31,5 +33,8 @@ ANALYZERS = {
         ts2phc.MaxTimeIntervalErrorAnalyzer,
         phc2sys.MaxTimeIntervalErrorAnalyzer,
         ptp4l.MaxTimeIntervalErrorAnalyzer,
+        ptp4l_sync_rate.SyncRateAnalyzer,
+        ptp4l_announce_rate.AnnounceRateAnalyzer,
+        ts2phc.UpdateRateAnalyzer,
     )
 }

@@ -9,6 +9,9 @@ from . import phc2sys
 from . import pmc
 from . import ptp4l
 from . import ptp4l_sync_rate
+from . import ptp4l_announce_rate
+from . import ptp4l_delay_req
+from . import ptp4l_delay_resp
 
 PARSERS = {
     cls.id_: cls for cls in (
@@ -20,5 +23,8 @@ PARSERS = {
         pmc.ClockClassParser,
         ptp4l.TimeErrorParser,
         ptp4l_sync_rate.SyncRateParser,
+        ptp4l_announce_rate.AnnounceRateParser,
+        ptp4l_delay_req.DelayReqParser,
+        ptp4l_delay_resp.DelayRespParser,
     )
 }

@@ -29,6 +29,9 @@ GNSS_DEMUXED_PATH=$ARTEFACTDIR/gnss-terror.demuxed
 DPLL_DEMUXED_PATH=$ARTEFACTDIR/dpll-terror.demuxed
 PHC_DEMUXED_PATH=$ARTEFACTDIR/phc-class.demuxed
 SYNC_RATE_DEMUXED_PATH=$ARTEFACTDIR/sync-rate.demuxed
+ANNOUNCE_RATE_DEMUXED_PATH=$ARTEFACTDIR/announce-rate.demuxed
+DELAY_REQ_DEMUXED_PATH=$ARTEFACTDIR/delay-req.demuxed
+DELAY_RESP_DEMUXED_PATH=$ARTEFACTDIR/delay-resp.demuxed
 
 ENVJSONRAW="$ARTEFACTDIR/env.json.raw"
 ENVJSON="$DATADIR/env.json"
@@ -313,6 +316,7 @@ add_phc_tests() {
 ["sync/G.8272/wander-TDEV-in-locked-mode/DPLL-to-PHC/PRTC-B/testimpl.py", "$PTP_DAEMON_LOGFILE", "$master_ptp_clock_dev", "$master_interface_name", $1]
 ["sync/G.8272/wander-MTIE-in-locked-mode/DPLL-to-PHC/PRTC-A/testimpl.py", "$PTP_DAEMON_LOGFILE", "$master_ptp_clock_dev", "$master_interface_name", $1]
 ["sync/G.8272/wander-MTIE-in-locked-mode/DPLL-to-PHC/PRTC-B/testimpl.py", "$PTP_DAEMON_LOGFILE", "$master_ptp_clock_dev", "$master_interface_name", $1]
+["sync/G.8272/phc/update-rate/testimpl.py", "$PTP_DAEMON_LOGFILE", "$master_ptp_clock_dev", "$master_interface_name", $1]
 EOF
     fi
 
@@ -338,6 +342,9 @@ analyse_data() {
     if [ "$TEST_MODE" = "gm" ]; then
         PYTHONPATH=$PPPATH $PYTHON3 -m vse_sync_pp.demux $COLLECTED_DATA_FILE 'gnss/time-error' > $GNSS_DEMUXED_PATH
         PYTHONPATH=$PPPATH $PYTHON3 -m vse_sync_pp.demux $COLLECTED_DATA_FILE 'ptp4l/sync-rate' > $SYNC_RATE_DEMUXED_PATH
+        PYTHONPATH=$PPPATH $PYTHON3 -m vse_sync_pp.demux $COLLECTED_DATA_FILE 'ptp4l/announce-rate' > $ANNOUNCE_RATE_DEMUXED_PATH
+        PYTHONPATH=$PPPATH $PYTHON3 -m vse_sync_pp.demux $COLLECTED_DATA_FILE 'ptp4l/delay-req' > $DELAY_REQ_DEMUXED_PATH
+        PYTHONPATH=$PPPATH $PYTHON3 -m vse_sync_pp.demux $COLLECTED_DATA_FILE 'ptp4l/delay-resp' > $DELAY_RESP_DEMUXED_PATH
     fi
 
     # DPLL time error data is taken from the linuxptp-daemon's own DPLL
@@ -369,6 +376,8 @@ EOF
 ["sync/G.8272/wander-MTIE-in-locked-mode/1PPS-to-DPLL/PRTC-B/testimpl.py", "$DPLL_DEMUXED_PATH"]
 ["sync/G.8272/phc/state-transitions/testimpl.py", "$PHC_DEMUXED_PATH"]
 ["sync/G.8275.1/sync-message-rate/testimpl.py", "$SYNC_RATE_DEMUXED_PATH"]
+["sync/G.8275.1/announce-message-rate/testimpl.py", "$ANNOUNCE_RATE_DEMUXED_PATH"]
+["sync/G.8275.1/delay-request-response/testimpl.py", "$DELAY_REQ_DEMUXED_PATH", "$DELAY_RESP_DEMUXED_PATH"]
 EOF
     fi
 
