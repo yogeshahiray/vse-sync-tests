@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 )
 
 const (
@@ -95,7 +96,7 @@ func GetFileHandle(filename string) (io.WriteCloser, error) {
 }
 
 func NewFileCallback(fileHandle io.WriteCloser, format OutputFormat) FileCallBack {
-	return FileCallBack{fileHandle: fileHandle, format: format}
+	return FileCallBack{fileHandle: fileHandle, format: format, mu: &sync.Mutex{}}
 }
 
 // SetupCallback returns a FileCallback
@@ -113,6 +114,14 @@ func SetupCallback(filename string, format OutputFormat) (FileCallBack, error) {
 type FileCallBack struct {
 	fileHandle io.WriteCloser
 	format     OutputFormat
+	// mu serializes writes to fileHandle across collector goroutines, which
+	// each hold their own copy of this struct (it is passed by value) but
+	// share the same underlying file: a *sync.Mutex, rather than a
+	// sync.Mutex, so every copy still contends on the one lock. Without it,
+	// two collectors polling concurrently can interleave their writes
+	// mid-line, corrupting the output (observed as two JSON records spliced
+	// together with no separating newline).
+	mu *sync.Mutex
 }
 
 func (c FileCallBack) Call(output OutputType, tag string) error {
@@ -122,6 +131,9 @@ func (c FileCallBack) Call(output OutputType, tag string) error {
 	}
 
 	formattedOutput = append(formattedOutput, []byte("\n")...)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
 
 	_, err = c.fileHandle.Write(formattedOutput)
 	if err != nil {
