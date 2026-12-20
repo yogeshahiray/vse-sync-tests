@@ -3,11 +3,13 @@
 package devices
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/openshift-kni/vse-sync-tests/collection_tools/pkg/callbacks"
 	"github.com/openshift-kni/vse-sync-tests/collection_tools/pkg/clients"
@@ -15,18 +17,49 @@ import (
 )
 
 const (
-	ptp4lConfigPath = "/var/run/ptp4l.0.config"
-	ptp4lSocketPath = "/var/run/ptp4l.0.socket"
-	syncMessageID   = "ptp4l/sync-rate"
+	ptp4lConfigPath    = "/var/run/ptp4l.0.config"
+	ptp4lSocketPath    = "/var/run/ptp4l.0.socket"
+	syncMessageID      = "ptp4l/sync-rate"
+	announceMessageID  = "ptp4l/announce-rate"
+	delayReqMessageID  = "ptp4l/delay-req"
+	delayRespMessageID = "ptp4l/delay-resp"
+
+	// captureStopGrace gives tcpdump a moment to flush its final
+	// packets-dropped summary line to stderr after being signalled to stop.
+	captureStopGrace = 500 * time.Millisecond
 
 	// ethernetHeaderLen is the length, in bytes, of an untagged (no VLAN)
 	// Ethernet II header: destination MAC, source MAC, ethertype.
 	ethernetHeaderLen = 14
+	// messageTypeOffset is the byte offset of the PTPv2
+	// messageType/transportSpecific field (the low nibble is messageType),
+	// relative to the start of the Ethernet frame, assuming no VLAN tag.
+	messageTypeOffset = ethernetHeaderLen
+	// sourcePortIdentityOffset is the byte offset of the PTPv2
+	// sourcePortIdentity field (clockIdentity + portNumber) within the PTP
+	// common header, relative to the start of the Ethernet frame, assuming
+	// no VLAN tag. Present in every PTP message type, since it is part of
+	// the common header; for a Delay_Req this identifies the requester.
+	sourcePortIdentityOffset = ethernetHeaderLen + 20
 	// sequenceIDOffset is the byte offset of the PTPv2 sequenceId field
 	// within the PTP common header, relative to the start of the Ethernet
-	// frame, assuming no VLAN tag.
+	// frame, assuming no VLAN tag. This offset is the same for every PTP
+	// message type, since sequenceId is part of the common header.
 	sequenceIDOffset = ethernetHeaderLen + 30
 	minFrameBytes    = sequenceIDOffset + 2
+	// requestingPortIdentityOffset is the byte offset of the
+	// requestingPortIdentity field carried in a Delay_Resp message body
+	// (after the common header and the 10-byte receiveTimestamp), echoing
+	// the sourcePortIdentity of the Delay_Req it answers.
+	requestingPortIdentityOffset = ethernetHeaderLen + 44
+	// portIdentityLen is the byte length of a PTP PortIdentity:
+	// clockIdentity (8 bytes) + portNumber (2 bytes).
+	portIdentityLen = 10
+
+	ptpMessageTypeSync      = 0x0
+	ptpMessageTypeDelayReq  = 0x1
+	ptpMessageTypeAnnounce  = 0xB
+	ptpMessageTypeDelayResp = 0x9
 
 	carrierFieldCount = 2
 )
@@ -49,18 +82,115 @@ func (s *SyncMessageSample) GetAnalyserFormat() ([]*callbacks.AnalyserFormatType
 	return []*callbacks.AnalyserFormatType{&formatted}, nil
 }
 
-// SyncRateCapture is a batch of Sync message samples collected across one or
-// more master ports.
+// AnnounceMessageSample is one observed PTP Announce message, captured on a
+// master port.
+type AnnounceMessageSample struct {
+	Timestamp float64
+	Interface string
+	Port      int
+	Seq       int
+}
+
+// GetAnalyserFormat returns the json expected by the analysers
+func (s *AnnounceMessageSample) GetAnalyserFormat() ([]*callbacks.AnalyserFormatType, error) {
+	formatted := callbacks.AnalyserFormatType{
+		ID:   announceMessageID,
+		Data: []any{s.Timestamp, s.Interface, s.Port, s.Seq},
+	}
+
+	return []*callbacks.AnalyserFormatType{&formatted}, nil
+}
+
+// DelayReqSample is one observed PTP Delay_Req message, captured on a
+// master port. Requester identifies the sending client as
+// "<clockIdentity hex>-<portNumber>", read from the message's
+// sourcePortIdentity field.
+type DelayReqSample struct {
+	Timestamp float64
+	Interface string
+	Port      int
+	Seq       int
+	Requester string
+}
+
+// GetAnalyserFormat returns the json expected by the analysers
+func (s *DelayReqSample) GetAnalyserFormat() ([]*callbacks.AnalyserFormatType, error) {
+	formatted := callbacks.AnalyserFormatType{
+		ID:   delayReqMessageID,
+		Data: []any{s.Timestamp, s.Interface, s.Port, s.Seq, s.Requester},
+	}
+
+	return []*callbacks.AnalyserFormatType{&formatted}, nil
+}
+
+// DelayRespSample is one observed PTP Delay_Resp message, captured on a
+// master port. Requester identifies the client the response answers, as
+// "<clockIdentity hex>-<portNumber>", read from the message's
+// requestingPortIdentity field (which echoes the originating Delay_Req's
+// sourcePortIdentity).
+type DelayRespSample struct {
+	Timestamp float64
+	Interface string
+	Port      int
+	Seq       int
+	Requester string
+}
+
+// GetAnalyserFormat returns the json expected by the analysers
+func (s *DelayRespSample) GetAnalyserFormat() ([]*callbacks.AnalyserFormatType, error) {
+	formatted := callbacks.AnalyserFormatType{
+		ID:   delayRespMessageID,
+		Data: []any{s.Timestamp, s.Interface, s.Port, s.Seq, s.Requester},
+	}
+
+	return []*callbacks.AnalyserFormatType{&formatted}, nil
+}
+
+// SyncRateCapture is a batch of Sync, Announce, Delay_Req and Delay_Resp
+// message samples collected across one or more master ports.
 type SyncRateCapture struct {
-	Samples []*SyncMessageSample
+	SyncSamples      []*SyncMessageSample
+	AnnounceSamples  []*AnnounceMessageSample
+	DelayReqSamples  []*DelayReqSample
+	DelayRespSamples []*DelayRespSample
 }
 
 // GetAnalyserFormat returns the json expected by the analysers, one entry
-// per captured Sync message.
+// per captured message.
 func (c *SyncRateCapture) GetAnalyserFormat() ([]*callbacks.AnalyserFormatType, error) {
-	formatted := make([]*callbacks.AnalyserFormatType, 0, len(c.Samples))
+	formatted := make(
+		[]*callbacks.AnalyserFormatType, 0,
+		len(c.SyncSamples)+len(c.AnnounceSamples)+len(c.DelayReqSamples)+len(c.DelayRespSamples),
+	)
 
-	for _, sample := range c.Samples {
+	for _, sample := range c.SyncSamples {
+		entries, err := sample.GetAnalyserFormat()
+		if err != nil {
+			return nil, err
+		}
+
+		formatted = append(formatted, entries...)
+	}
+
+	for _, sample := range c.AnnounceSamples {
+		entries, err := sample.GetAnalyserFormat()
+		if err != nil {
+			return nil, err
+		}
+
+		formatted = append(formatted, entries...)
+	}
+
+	for _, sample := range c.DelayReqSamples {
+		entries, err := sample.GetAnalyserFormat()
+		if err != nil {
+			return nil, err
+		}
+
+		formatted = append(formatted, entries...)
+	}
+
+	for _, sample := range c.DelayRespSamples {
 		entries, err := sample.GetAnalyserFormat()
 		if err != nil {
 			return nil, err
@@ -212,155 +342,295 @@ func DiscoverLiveMasterPorts(ctx clients.ExecContext) (map[string]int, error) {
 	return live, nil
 }
 
-func syncCaptureFile(iface string) string {
-	return fmt.Sprintf("/tmp/sync-rate-%s.cap", iface)
+// captureOutFilePath/captureOutStderrPath are the pcap/diagnostics files for
+// the egress-direction capture (Sync, Announce, Delay_Resp: all transmitted
+// by this node).
+func captureOutFilePath(iface string) string {
+	return fmt.Sprintf("/tmp/ptp-rate-%s-out.cap", iface)
 }
 
-// StartSyncCapture launches a detached tcpdump process in the capture
-// context, capturing PTP Sync messages (messageType 0) on iface to a text
-// file for the lifetime of the pod. It does not block for the capture
-// duration: harvest progress with HarvestSyncCapture and stop with
-// StopSyncCapture.
-func StartSyncCapture(ctx clients.ExecContext, iface string) error {
-	captureFile := syncCaptureFile(iface)
+func captureOutStderrPath(iface string) string {
+	return fmt.Sprintf("/tmp/ptp-rate-%s-out.err", iface)
+}
 
-	// -Q out: capture only the actual egress transmission. Without this,
-	// the kernel can loop a locally-sent multicast frame back onto the
-	// same interface's receive path, and tcpdump (default direction
-	// inout) reports it a second time, doubling the apparent Sync rate.
+// captureInFilePath/captureInStderrPath are the pcap/diagnostics files for
+// the ingress-direction capture (Delay_Req: sent by a downstream client, so
+// it can only ever be observed arriving, never transmitted by this node).
+func captureInFilePath(iface string) string {
+	return fmt.Sprintf("/tmp/ptp-rate-%s-in.cap", iface)
+}
+
+func captureInStderrPath(iface string) string {
+	return fmt.Sprintf("/tmp/ptp-rate-%s-in.err", iface)
+}
+
+// captureBufferKiB is tcpdump's -B (kernel capture ring buffer) size. A
+// generous buffer gives tcpdump headroom to absorb bursts without the
+// kernel silently dropping packets.
+const captureBufferKiB = 65536
+
+// StartCapture launches two detached tcpdump processes in the capture
+// context for iface, writing raw pcap to disk for the lifetime of the pod.
+// It does not block for the capture duration: harvest progress with
+// HarvestCapture and stop with StopCapture.
+//
+// Two processes, split by capture direction, are needed because Delay_Req
+// arrives from a downstream client (so it can only be seen ingress) while
+// Sync, Announce and Delay_Resp are all transmitted by this node (so they
+// must be captured egress-only): the kernel can loop a locally-transmitted
+// multicast frame back onto the same interface's receive path, and tcpdump
+// (direction inout) would report it a second time, doubling the apparent
+// rate. A single -Q flag can't apply a different direction per message
+// type, hence two filtered processes instead of one.
+func StartCapture(ctx clients.ExecContext, iface string) error {
+	outFile := captureOutFilePath(iface)
+	outErrFile := captureOutStderrPath(iface)
+	inFile := captureInFilePath(iface)
+	inErrFile := captureInStderrPath(iface)
+
+	// -w writes raw pcap records straight to disk instead of formatting a
+	// hex dump of every packet: with several message types captured across
+	// several interfaces in one pod, that per-packet text formatting was
+	// CPU-expensive enough to fall behind the incoming rate and drop
+	// packets even with a large -B buffer, since the buffer only absorbs
+	// bursts, not a sustained formatting shortfall.
 	cmd := fmt.Sprintf(
-		"rm -f %s; setsid tcpdump -i %s -nn -tt -xx -U -Q out "+
-			"'ether proto 0x88f7 and ether[14] & 0xf = 0' "+
-			"> %s 2>/dev/null < /dev/null &",
-		captureFile, iface, captureFile,
+		"rm -f %s %s %s %s; "+
+			"setsid tcpdump -i %s -U -Q out -B %d -w %s "+
+			"'ether proto 0x88f7 and (ether[14] & 0xf = 0 or ether[14] & 0xf = 0xb or ether[14] & 0xf = 0x9)' "+
+			"> /dev/null 2>%s < /dev/null & "+
+			"setsid tcpdump -i %s -U -Q in -B %d -w %s "+
+			"'ether proto 0x88f7 and ether[14] & 0xf = 0x1' "+
+			"> /dev/null 2>%s < /dev/null &",
+		outFile, outErrFile, inFile, inErrFile,
+		iface, captureBufferKiB, outFile, outErrFile,
+		iface, captureBufferKiB, inFile, inErrFile,
 	)
 
 	_, stderr, err := ctx.ExecCommand([]string{"sh", "-c", cmd})
 	if err != nil {
-		return fmt.Errorf("failed to start sync capture on %s: %w (stderr: %s)", iface, err, stderr)
+		return fmt.Errorf("failed to start capture on %s: %w (stderr: %s)", iface, err, stderr)
 	}
 
 	return nil
 }
 
-// StopSyncCapture stops the detached tcpdump process started by
-// StartSyncCapture for iface.
-func StopSyncCapture(ctx clients.ExecContext, iface string) error {
+// StopCapture stops the detached tcpdump processes started by StartCapture
+// for iface and returns their combined final packet-drop summary (stderr),
+// logged by the caller for diagnostics: a non-zero drop count means the
+// configured captureBufferKiB is still too small for the observed traffic.
+func StopCapture(ctx clients.ExecContext, iface string) (string, error) {
+	// Both the "out" and "in" direction tcpdump processes for this
+	// interface share the "tcpdump -i <iface> " prefix, so one pattern
+	// stops both.
 	_, stderr, err := ctx.ExecCommand([]string{"sh", "-c", fmt.Sprintf("pkill -f 'tcpdump -i %s '", iface)})
 	if err != nil {
-		return fmt.Errorf("failed to stop sync capture on %s: %w (stderr: %s)", iface, err, stderr)
+		return "", fmt.Errorf("failed to stop capture on %s: %w (stderr: %s)", iface, err, stderr)
 	}
 
-	return nil
+	// tcpdump needs a moment to flush its summary line after receiving the
+	// termination signal.
+	time.Sleep(captureStopGrace)
+
+	outSummary, _, outErr := ctx.ExecCommand([]string{"cat", captureOutStderrPath(iface)})
+	inSummary, _, inErr := ctx.ExecCommand([]string{"cat", captureInStderrPath(iface)})
+
+	if outErr != nil && inErr != nil {
+		return "", nil //nolint:nilerr // best-effort diagnostics only
+	}
+
+	return fmt.Sprintf("out: %s\nin: %s", outSummary, inSummary), nil
+}
+
+var droppedPacketsRegexp = regexp.MustCompile(`(\d+)\s+packets dropped by kernel`)
+
+// ParseDroppedPacketCount extracts the "N packets dropped by kernel" count
+// from a tcpdump exit summary, returning 0 if the summary doesn't contain
+// one (e.g. it is empty, or tcpdump didn't have time to flush it).
+func ParseDroppedPacketCount(summary string) int {
+	match := droppedPacketsRegexp.FindStringSubmatch(summary)
+	if match == nil {
+		return 0
+	}
+
+	count, err := strconv.Atoi(match[1])
+	if err != nil {
+		return 0
+	}
+
+	return count
 }
 
 type tcpdumpPacket struct {
 	timestamp float64
-	hexBytes  []byte
+	frame     []byte
 }
 
-var hexLineRegexp = regexp.MustCompile(`^\s*0x[0-9a-fA-F]+:\s+((?:[0-9a-fA-F]{2,4}\s*)+)$`)
+const (
+	// pcapGlobalHeaderLen is the size, in bytes, of the classic pcap file
+	// global header (magic, version, timezone, sigfigs, snaplen, linktype).
+	pcapGlobalHeaderLen = 24
+	// pcapRecordHeaderLen is the size, in bytes, of the per-packet record
+	// header (ts_sec, ts_usec, incl_len, orig_len) preceding each frame.
+	pcapRecordHeaderLen   = 16
+	microsecondsPerSecond = 1e6
+)
 
-// parseTCPDumpHexOutput parses the output of `tcpdump -tt -xx`: each packet
-// is one timestamp header line followed by one or more indented hex dump
-// lines.
-func parseTCPDumpHexOutput(output string) []tcpdumpPacket {
+// parsePcapPackets parses the body of a classic (microsecond-resolution,
+// little-endian) pcap file as written by `tcpdump -w`. tcpdump on Linux
+// always writes in this format, so byte order and timestamp precision are
+// not auto-detected from the file's magic number. A trailing record that
+// hasn't been fully flushed to disk yet (header or payload cut short) is
+// left unparsed rather than erroring, since HarvestCapture reads a capture
+// file tcpdump may still be actively writing to: it will be picked up
+// complete on a later call.
+func parsePcapPackets(data []byte) []tcpdumpPacket {
 	packets := make([]tcpdumpPacket, 0)
 
-	var current *tcpdumpPacket
-
-	for _, line := range strings.Split(output, "\n") {
-		if hexMatch := hexLineRegexp.FindStringSubmatch(line); hexMatch != nil {
-			if current == nil {
-				continue
-			}
-
-			current.hexBytes = append(current.hexBytes, decodeHexGroups(hexMatch[1])...)
-
-			continue
-		}
-
-		fields := strings.Fields(line)
-		if len(fields) == 0 {
-			continue
-		}
-
-		timestamp, err := strconv.ParseFloat(fields[0], 64)
-		if err != nil {
-			continue
-		}
-
-		if current != nil {
-			packets = append(packets, *current)
-		}
-
-		current = &tcpdumpPacket{timestamp: timestamp, hexBytes: make([]byte, 0, minFrameBytes)}
+	if len(data) < pcapGlobalHeaderLen {
+		return packets
 	}
 
-	if current != nil {
-		packets = append(packets, *current)
+	offset := pcapGlobalHeaderLen
+	for offset+pcapRecordHeaderLen <= len(data) {
+		tsSec := binary.LittleEndian.Uint32(data[offset : offset+4])      //nolint:mnd // record header field widths
+		tsUsec := binary.LittleEndian.Uint32(data[offset+4 : offset+8])   //nolint:mnd // record header field widths
+		inclLen := binary.LittleEndian.Uint32(data[offset+8 : offset+12]) //nolint:mnd // record header field widths
+		offset += pcapRecordHeaderLen
+
+		if offset+int(inclLen) > len(data) {
+			break
+		}
+
+		frame := data[offset : offset+int(inclLen)]
+		offset += int(inclLen)
+
+		packets = append(packets, tcpdumpPacket{
+			timestamp: float64(tsSec) + float64(tsUsec)/microsecondsPerSecond,
+			frame:     frame,
+		})
 	}
 
 	return packets
 }
 
-func decodeHexGroups(groups string) []byte {
-	hexDigits := strings.ReplaceAll(groups, " ", "")
-
-	decoded := make([]byte, 0, len(hexDigits)/2) //nolint:mnd // 2 hex digits per byte
-
-	for i := 0; i+1 < len(hexDigits); i += 2 {
-		value, err := strconv.ParseUint(hexDigits[i:i+2], 16, 8) //nolint:mnd // one byte
-		if err != nil {
-			return decoded
-		}
-
-		decoded = append(decoded, byte(value))
-	}
-
-	return decoded
-}
-
-// parseSyncSequenceID extracts the PTP sequenceId field from a captured
-// Ethernet frame, assuming an untagged (no VLAN) L2 PTP Sync message.
-func parseSyncSequenceID(frame []byte) (int, bool) {
+// parsePTPMessage extracts the PTP messageType and sequenceId fields from a
+// captured Ethernet frame, assuming an untagged (no VLAN) L2 PTP message.
+func parsePTPMessage(frame []byte) (messageType, seq int, ok bool) {
 	if len(frame) < minFrameBytes {
-		return 0, false
+		return 0, 0, false
 	}
 
-	return int(frame[sequenceIDOffset])<<8 | int(frame[sequenceIDOffset+1]), true //nolint:mnd // byte shift
+	messageType = int(frame[messageTypeOffset] & 0x0f)                     //nolint:mnd // low nibble holds messageType
+	seq = int(frame[sequenceIDOffset])<<8 | int(frame[sequenceIDOffset+1]) //nolint:mnd // byte shift
+
+	return messageType, seq, true
 }
 
-// HarvestSyncCapture reads everything captured so far for iface and returns
-// the Sync message samples found after skipping the first `skip` packets
-// (allowing the caller to avoid re-emitting samples already harvested).
-func HarvestSyncCapture(ctx clients.ExecContext, iface string, port, skip int) ([]*SyncMessageSample, error) {
-	stdout, stderr, err := ctx.ExecCommand([]string{"cat", syncCaptureFile(iface)})
-	if err != nil {
-		return nil, fmt.Errorf("failed to harvest sync capture on %s: %w (stderr: %s)", iface, err, stderr)
+// parsePortIdentity extracts a 10-byte PTP PortIdentity (clockIdentity +
+// portNumber) at the given byte offset into frame, returning it as
+// "<clockIdentity hex>-<portNumber>".
+func parsePortIdentity(frame []byte, offset int) (string, bool) {
+	if offset+portIdentityLen > len(frame) {
+		return "", false
 	}
 
-	packets := parseTCPDumpHexOutput(stdout)
-	if skip >= len(packets) {
-		return nil, nil
-	}
+	clockIdentity := frame[offset : offset+8]                    //nolint:mnd // clockIdentity is 8 bytes
+	portNumber := int(frame[offset+8])<<8 | int(frame[offset+9]) //nolint:mnd // byte shift
 
-	packets = packets[skip:]
-	samples := make([]*SyncMessageSample, 0, len(packets))
+	return fmt.Sprintf("%x-%d", clockIdentity, portNumber), true
+}
 
+// harvestOutPackets routes newly-captured egress-direction packets (Sync,
+// Announce, Delay_Resp) into capture.
+func harvestOutPackets(packets []tcpdumpPacket, iface string, port int, capture *SyncRateCapture) {
 	for _, pkt := range packets {
-		seq, ok := parseSyncSequenceID(pkt.hexBytes)
+		messageType, seq, ok := parsePTPMessage(pkt.frame)
 		if !ok {
 			continue
 		}
 
-		samples = append(samples, &SyncMessageSample{
-			Timestamp: pkt.timestamp,
-			Interface: iface,
-			Port:      port,
-			Seq:       seq,
+		switch messageType {
+		case ptpMessageTypeSync:
+			capture.SyncSamples = append(capture.SyncSamples, &SyncMessageSample{
+				Timestamp: pkt.timestamp, Interface: iface, Port: port, Seq: seq,
+			})
+		case ptpMessageTypeAnnounce:
+			capture.AnnounceSamples = append(capture.AnnounceSamples, &AnnounceMessageSample{
+				Timestamp: pkt.timestamp, Interface: iface, Port: port, Seq: seq,
+			})
+		case ptpMessageTypeDelayResp:
+			requester, idOK := parsePortIdentity(pkt.frame, requestingPortIdentityOffset)
+			if !idOK {
+				continue
+			}
+
+			capture.DelayRespSamples = append(capture.DelayRespSamples, &DelayRespSample{
+				Timestamp: pkt.timestamp, Interface: iface, Port: port, Seq: seq, Requester: requester,
+			})
+		}
+	}
+}
+
+// harvestInPackets routes newly-captured ingress-direction packets
+// (Delay_Req) into capture.
+func harvestInPackets(packets []tcpdumpPacket, iface string, port int, capture *SyncRateCapture) {
+	for _, pkt := range packets {
+		messageType, seq, ok := parsePTPMessage(pkt.frame)
+		if !ok || messageType != ptpMessageTypeDelayReq {
+			continue
+		}
+
+		requester, idOK := parsePortIdentity(pkt.frame, sourcePortIdentityOffset)
+		if !idOK {
+			continue
+		}
+
+		capture.DelayReqSamples = append(capture.DelayReqSamples, &DelayReqSample{
+			Timestamp: pkt.timestamp, Interface: iface, Port: port, Seq: seq, Requester: requester,
 		})
 	}
+}
 
-	return samples, nil
+// HarvestCapture reads everything captured so far for iface (both the
+// egress and ingress direction capture files) and returns the message
+// samples found after skipping the first `skipOut`/`skipIn` raw packets of
+// each (allowing the caller to avoid re-emitting samples already
+// harvested), along with the new skip values to pass on the next call.
+func HarvestCapture(ctx clients.ExecContext, iface string, port, skipOut, skipIn int) (
+	capture *SyncRateCapture, newSkipOut, newSkipIn int, err error,
+) {
+	outStdout, outStderr, err := ctx.ExecCommand([]string{"cat", captureOutFilePath(iface)})
+	if err != nil {
+		return nil, skipOut, skipIn, fmt.Errorf(
+			"failed to harvest egress capture on %s: %w (stderr: %s)", iface, err, outStderr,
+		)
+	}
+
+	inStdout, inStderr, err := ctx.ExecCommand([]string{"cat", captureInFilePath(iface)})
+	if err != nil {
+		return nil, skipOut, skipIn, fmt.Errorf(
+			"failed to harvest ingress capture on %s: %w (stderr: %s)", iface, err, inStderr,
+		)
+	}
+
+	outPackets := parsePcapPackets([]byte(outStdout))
+	inPackets := parsePcapPackets([]byte(inStdout))
+
+	capture = &SyncRateCapture{
+		SyncSamples:      make([]*SyncMessageSample, 0),
+		AnnounceSamples:  make([]*AnnounceMessageSample, 0),
+		DelayReqSamples:  make([]*DelayReqSample, 0),
+		DelayRespSamples: make([]*DelayRespSample, 0),
+	}
+
+	if skipOut < len(outPackets) {
+		harvestOutPackets(outPackets[skipOut:], iface, port, capture)
+	}
+
+	if skipIn < len(inPackets) {
+		harvestInPackets(inPackets[skipIn:], iface, port, capture)
+	}
+
+	return capture, len(outPackets), len(inPackets), nil
 }

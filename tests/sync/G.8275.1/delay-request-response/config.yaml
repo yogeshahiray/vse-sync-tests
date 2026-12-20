@@ -1,0 +1,5 @@
+---
+display_name: "Verify the PTP engine responds to Delay_Req messages from downstream clients"
+parameters:
+  min-test-duration/s: 60
+  min-requests: 10

@@ -5,6 +5,7 @@ package collectors
 import (
 	"fmt"
 	"sort"
+	"strings"
 
 	log "github.com/sirupsen/logrus"
 
@@ -20,13 +21,21 @@ const (
 	SyncRateInfo          = "sync-rate-info"
 )
 
+// harvestProgress tracks how many raw packets have already been harvested
+// from each of an interface's two capture files (egress and ingress), so
+// HarvestCapture knows where to resume on the next poll.
+type harvestProgress struct {
+	out int
+	in  int
+}
+
 type SyncRateCollector struct {
 	*baseCollector
 
 	captureCtx *clients.ContainerCreationExecContext
 	daemonCtx  clients.ExecContext
-	ports      map[string]int // interface -> ptp4l port number
-	harvested  map[string]int // interface -> samples already emitted
+	ports      map[string]int             // interface -> ptp4l port number
+	harvested  map[string]harvestProgress // interface -> capture-file progress
 }
 
 // Start discovers the live master ports and launches a continuous tcpdump
@@ -47,25 +56,33 @@ func (s *SyncRateCollector) Start() error {
 	}
 
 	s.ports = ports
-	s.harvested = make(map[string]int, len(ports))
+	s.harvested = make(map[string]harvestProgress, len(ports))
 
 	for iface := range ports {
-		if startErr := devices.StartSyncCapture(s.captureCtx, iface); startErr != nil {
+		if startErr := devices.StartCapture(s.captureCtx, iface); startErr != nil {
 			return fmt.Errorf("sync rate collector failed to start capture: %w", startErr)
 		}
 
-		s.harvested[iface] = 0
+		s.harvested[iface] = harvestProgress{}
 	}
 
-	log.Debugf("SyncRate collector capturing on master ports: %v", s.ports)
+	log.Debugf(
+		"SyncRate collector capturing Sync/Announce/Delay_Req/Delay_Resp messages on master ports: %v", s.ports,
+	)
 
 	return nil
 }
 
-// polls for newly captured Sync messages on every live master port
+// polls for newly captured Sync/Announce/Delay_Req/Delay_Resp messages on
+// every live master port
 func syncRatePoller(s *SyncRateCollector) func() (callbacks.OutputType, error) {
 	return func() (callbacks.OutputType, error) {
-		capture := &devices.SyncRateCapture{Samples: make([]*devices.SyncMessageSample, 0)}
+		capture := &devices.SyncRateCapture{
+			SyncSamples:      make([]*devices.SyncMessageSample, 0),
+			AnnounceSamples:  make([]*devices.AnnounceMessageSample, 0),
+			DelayReqSamples:  make([]*devices.DelayReqSample, 0),
+			DelayRespSamples: make([]*devices.DelayRespSample, 0),
+		}
 
 		interfaces := make([]string, 0, len(s.ports))
 		for iface := range s.ports {
@@ -75,13 +92,20 @@ func syncRatePoller(s *SyncRateCollector) func() (callbacks.OutputType, error) {
 		sort.Strings(interfaces)
 
 		for _, iface := range interfaces {
-			samples, err := devices.HarvestSyncCapture(s.captureCtx, iface, s.ports[iface], s.harvested[iface])
+			progress := s.harvested[iface]
+
+			harvested, newSkipOut, newSkipIn, err := devices.HarvestCapture(
+				s.captureCtx, iface, s.ports[iface], progress.out, progress.in,
+			)
 			if err != nil {
-				return capture, fmt.Errorf("failed to harvest sync capture on %s: %w", iface, err)
+				return capture, fmt.Errorf("failed to harvest capture on %s: %w", iface, err)
 			}
 
-			s.harvested[iface] += len(samples)
-			capture.Samples = append(capture.Samples, samples...)
+			s.harvested[iface] = harvestProgress{out: newSkipOut, in: newSkipIn}
+			capture.SyncSamples = append(capture.SyncSamples, harvested.SyncSamples...)
+			capture.AnnounceSamples = append(capture.AnnounceSamples, harvested.AnnounceSamples...)
+			capture.DelayReqSamples = append(capture.DelayReqSamples, harvested.DelayReqSamples...)
+			capture.DelayRespSamples = append(capture.DelayRespSamples, harvested.DelayRespSamples...)
 		}
 
 		return capture, nil
@@ -111,8 +135,20 @@ func (s *SyncRateCollector) CleanUp() error {
 	s.running = false
 
 	for iface := range s.ports {
-		if err := devices.StopSyncCapture(s.captureCtx, iface); err != nil {
+		summary, err := devices.StopCapture(s.captureCtx, iface)
+		if err != nil {
 			log.Debugf("sync rate collector failed to stop capture on %s: %s", iface, err)
+			continue
+		}
+
+		if dropped := devices.ParseDroppedPacketCount(summary); dropped > 0 {
+			log.Warnf(
+				"sync rate collector: tcpdump on %s dropped %d packets during capture "+
+					"(capture buffer too small for observed traffic): %s",
+				iface, dropped, strings.TrimSpace(summary),
+			)
+		} else {
+			log.Debugf("sync rate collector: capture summary for %s: %s", iface, strings.TrimSpace(summary))
 		}
 	}
 

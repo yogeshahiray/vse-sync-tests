@@ -1,0 +1,61 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= PTP Delay_Req/Delay_Resp End-to-End Delay Mechanism
+
+IMPORTANT: It is critical to note that the results of this test are only valid
+when both the test environment and the System Under Test (SUT) have been
+independently validated. While requirements on their acceptability are not
+defined here, it is noted that they include timestamping accuracy.
+
+== Goal
+
+Verify that the PTP engine responds to Delay_Req messages from downstream
+clients, per the end-to-end delay mechanism mandated by G.8275.1.
+
+== Scope
+
+* T-GM response to Delay_Req messages, as observed on the wire, on every
+  port currently acting as a PTP master (link up and `portState` `MASTER`)
+* Presence of a matching Delay_Resp for every observed Delay_Req, correlated
+  by the requesting client's PortIdentity and the message's sequence ID
+
+== Out of scope
+
+* Independent validation of the test environment
+* Independent validation of the SUT
+* Provision SUT
+* Sync or Announce message rates
+* Response latency between a Delay_Req and its Delay_Resp
+* Correctness of the delay value reported in a Delay_Resp (or any
+  correctionField it carries)
+* Peer-to-peer delay mechanism
+
+== Acceptance criteria
+
+. Per https://www.itu.int/rec/T-REC-G.8275.1-202211-I/e[G.8275.1], which
+  mandates the end-to-end delay mechanism, the PTP engine must answer every
+  Delay_Req it receives from a downstream client with a Delay_Resp.
+. Every Delay_Req observed on an active master port must be matched by a
+  Delay_Resp carrying the same sequence ID and echoing the Delay_Req
+  sender's PortIdentity (`requestingPortIdentity`), throughout the test.
+
+== Test procedure
+
+. Identify every PTP port configured as master in the running `ptp4l`
+  configuration
+. Determine which of those ports are actually active: link up
+  (`/sys/class/net/<iface>/carrier`) and reported `portState: MASTER` via
+  `pmc GET PORT_DATA_SET`
+. Capture PTP Delay_Req messages (messageType 1, arriving from a downstream
+  client) and Delay_Resp messages (messageType 9, transmitted by this node)
+  on each active master port for the duration of the test
+. For each captured Delay_Req, identify the requesting client's
+  PortIdentity from its `sourcePortIdentity` field
+. For each captured Delay_Resp, identify the client it answers from its
+  `requestingPortIdentity` field
+. Match each Delay_Req to a Delay_Resp sharing the same requester
+  PortIdentity and sequence ID
+. Ensure every observed Delay_Req is matched by a Delay_Resp, for at least
+  the minimum test duration and minimum number of requests
