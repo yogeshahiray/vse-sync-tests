@@ -67,6 +67,7 @@ class TestDelayResponseAnalyzer(TestCase):
             'requests': 5,
             'responses': 5,
             'unanswered': 0,
+            'trailing-excluded': 0,
         })
 
     def test_unanswered_request_fails(self):
@@ -90,6 +91,38 @@ class TestDelayResponseAnalyzer(TestCase):
         analyzer.collect(reqs, resps)
         self.assertFalse(analyzer.result)
         self.assertEqual(analyzer.reason, "1 of 5 Delay_Req unanswered (from: abc-2)")
+
+    def test_trailing_requests_without_time_to_respond_are_not_unanswered(self):
+        """Requests issued after the last captured response are excluded
+        from the unanswered count: the capture window simply ended before
+        their response could be captured, which is not a real failure"""
+        reqs = tuple(row(t, t) for t in range(7))
+        # no response captured past t=4: requests at t=5,6 are trailing
+        resps = tuple(row(t + 0.0001, t) for t in range(5))
+        analyzer = DelayResponseAnalyzer(config())
+        analyzer.collect(reqs, resps)
+        self.assertTrue(analyzer.result)
+        self.assertIsNone(analyzer.reason)
+        self.assertEqual(analyzer.analysis, {
+            'requesters': ['abc-2'],
+            'requests': 7,
+            'responses': 5,
+            'unanswered': 0,
+            'trailing-excluded': 2,
+        })
+
+    def test_trailing_requests_do_not_mask_a_real_unanswered_request(self):
+        """A genuinely unanswered request before the capture window's end
+        still fails, even alongside later trailing requests"""
+        reqs = tuple(row(t, t) for t in range(7))
+        # seq 3 unanswered (within the window); t=5,6 are trailing
+        resps = tuple(row(t + 0.0001, t) for t in range(5) if t != 3)
+        analyzer = DelayResponseAnalyzer(config())
+        analyzer.collect(reqs, resps)
+        self.assertFalse(analyzer.result)
+        self.assertEqual(analyzer.reason, "1 of 7 Delay_Req unanswered (from: abc-2)")
+        self.assertEqual(analyzer.analysis['unanswered'], 1)
+        self.assertEqual(analyzer.analysis['trailing-excluded'], 2)
 
     def test_responses_from_multiple_requesters(self):
         """Requests and responses from more than one requester are each matched independently"""

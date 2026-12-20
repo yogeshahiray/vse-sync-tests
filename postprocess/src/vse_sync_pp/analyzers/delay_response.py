@@ -37,9 +37,24 @@ class DelayResponseAnalyzer():
         self._requests = sorted(delay_req_rows, key=lambda row: row.timestamp)
         self._responses = sorted(delay_resp_rows, key=lambda row: row.timestamp)
 
+    def _candidates(self):
+        """Return requests that had time left in the capture window for a
+        response to arrive and be captured.
+
+        Requests issued after the last captured response are excluded: the
+        window simply ended before their response could be captured, so
+        there is no way to fairly judge them as answered or not -- without
+        this, every capture's last handful of in-flight requests would be
+        misreported as unanswered.
+        """
+        if not self._responses:
+            return list(self._requests)
+        cutoff = self._responses[-1].timestamp
+        return [row for row in self._requests if row.timestamp <= cutoff]
+
     def _unanswered(self):
         responded = {(row.requester, row.seq) for row in self._responses}
-        return [row for row in self._requests if (row.requester, row.seq) not in responded]
+        return [row for row in self._candidates() if (row.requester, row.seq) not in responded]
 
     def _test(self):
         if self._result is not None:
@@ -78,6 +93,7 @@ class DelayResponseAnalyzer():
             'requests': len(self._requests),
             'responses': len(self._responses),
             'unanswered': len(self._unanswered()),
+            'trailing-excluded': len(self._requests) - len(self._candidates()),
         }
 
     @property
