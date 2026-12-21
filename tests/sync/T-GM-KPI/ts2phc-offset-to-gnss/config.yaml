@@ -1,0 +1,6 @@
+---
+display_name: "Verify ts2phc PHC-to-GNSS offset meets steady-state KPI target"
+parameters:
+  transient-period/s: 300
+  min-test-duration/s: 1000
+  max-time-error/ns: 100

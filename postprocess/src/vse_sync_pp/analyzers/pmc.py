@@ -186,3 +186,57 @@ class ClockStateAnalyzer(Analyzer):
             'clock_class_count': get_named_clock_class_result(self.clock_class_count),
             'total_transitions': self.transition_count,
         }
+
+
+class ClockClassLockedAnalyzer(Analyzer):
+    """Analyze PTP grandmaster clock class against a steady-state KPI target.
+
+    Verifies the clockClass advertised in Announce messages (as captured via
+    PMC GET GRANDMASTER_SETTINGS_NP) remains at the locked value (6) for the
+    full test window. Unlike ClockStateAnalyzer, this does not validate
+    transitions through holdover/freerun states - it is a flat steady-state
+    check for use outside of holdover testing.
+    """
+    id_ = 'phc/clock-class-locked'
+    parser = 'phc/gm-settings'
+
+    def __init__(self, config):
+        super().__init__(config)
+        # samples in the initial transient period are ignored
+        self._transient = config.parameter('transient-period/s')
+        # minimum test duration for a valid test
+        self._duration_min = config.parameter('min-test-duration/s')
+
+    def prepare(self, rows):
+        idx = 0
+        try:
+            tstart = rows[0].timestamp + self._transient
+        except IndexError:
+            pass
+        else:
+            while idx < len(rows):
+                if tstart <= rows[idx].timestamp:
+                    break
+                idx += 1
+        return super().prepare(rows[idx:])
+
+    def test(self, data):
+        if len(data) == 0:
+            return ("error", "no data")
+        if frozenset(data.clock_class.unique()).difference({STATE_LOCKED}):
+            return (False, "clock class not locked")
+        if data.iloc[-1].timestamp - data.iloc[0].timestamp < self._duration_min:
+            return (False, "short test duration")
+        if len(data) - 1 < self._duration_min:
+            return (False, "short test samples")
+        return (True, None)
+
+    def explain(self, data):
+        if len(data) == 0:
+            return {}
+        return {
+            'timestamp': self._timestamp_from_dec(data.iloc[0].timestamp),
+            'duration': data.iloc[-1].timestamp - data.iloc[0].timestamp,
+            'clock_class': int(data.clock_class.iloc[0]),
+            'sample_count': len(data),
+        }

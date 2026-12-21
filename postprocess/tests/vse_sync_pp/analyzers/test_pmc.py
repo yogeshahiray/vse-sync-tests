@@ -6,7 +6,7 @@ from unittest import TestCase
 from collections import namedtuple
 from decimal import Decimal
 
-from vse_sync_pp.analyzers.pmc import ClockStateAnalyzer
+from vse_sync_pp.analyzers.pmc import (ClockStateAnalyzer, ClockClassLockedAnalyzer)
 
 from .test_analyzer import AnalyzerTestBuilder
 
@@ -2531,5 +2531,106 @@ class TestClockStateAnalyzer(TestCase, metaclass=AnalyzerTestBuilder):
                 },
                 "total_transitions": 9
             }
+        },
+    )
+
+
+class TestClockClassLockedAnalyzer(TestCase, metaclass=AnalyzerTestBuilder):
+    """Test cases for vse_sync_pp.analyzers.pmc.ClockClassLockedAnalyzer"""
+    constructor = ClockClassLockedAnalyzer
+    id_ = 'phc/clock-class-locked'
+    parser = 'phc/gm-settings'
+    expect = (
+        {
+            'requirements': None,
+            'parameters': {
+                'transient-period/s': 0,
+                'min-test-duration/s': 1,
+            },
+            'rows': (),
+            'result': "error",
+            'reason': "no data",
+            'timestamp': None,
+            'duration': None,
+            'analysis': {},
+        },
+        {
+            'requirements': None,
+            'parameters': {
+                'transient-period/s': 0,
+                'min-test-duration/s': 1,
+            },
+            'rows': (
+                CLOCK_CLASS(Decimal(0), 6, '0x21', '0x4E5D'),
+                # not locked
+                CLOCK_CLASS(Decimal(1), 248, '0xFE', '0xFFFF'),
+            ),
+            'result': False,
+            'reason': "clock class not locked",
+            'timestamp': Decimal(0),
+            'duration': Decimal(1),
+            'analysis': {
+                'clock_class': 6,
+                'sample_count': 2,
+            },
+        },
+        {
+            'requirements': None,
+            'parameters': {
+                'transient-period/s': 0,
+                'min-test-duration/s': 1,
+            },
+            'rows': (
+                CLOCK_CLASS(Decimal(0), 6, '0x21', '0x4E5D'),
+            ),
+            'result': False,
+            'reason': "short test duration",
+            'timestamp': Decimal(0),
+            'duration': Decimal(0),
+            'analysis': {
+                'clock_class': 6,
+                'sample_count': 1,
+            },
+        },
+        {
+            'requirements': None,
+            'parameters': {
+                'transient-period/s': 0,
+                'min-test-duration/s': 1,
+            },
+            'rows': (
+                CLOCK_CLASS(Decimal(0), 6, '0x21', '0x4E5D'),
+                CLOCK_CLASS(Decimal(1), 6, '0x21', '0x4E5D'),
+            ),
+            'result': True,
+            'reason': None,
+            'timestamp': Decimal(0),
+            'duration': Decimal(1),
+            'analysis': {
+                'clock_class': 6,
+                'sample_count': 2,
+            },
+        },
+        {
+            # samples within the transient period are ignored - the leading
+            # non-locked sample at t=0 would otherwise fail the test
+            'requirements': None,
+            'parameters': {
+                'transient-period/s': 1,
+                'min-test-duration/s': 1,
+            },
+            'rows': (
+                CLOCK_CLASS(Decimal(0), 248, '0xFE', '0xFFFF'),
+                CLOCK_CLASS(Decimal(1), 6, '0x21', '0x4E5D'),
+                CLOCK_CLASS(Decimal(2), 6, '0x21', '0x4E5D'),
+            ),
+            'result': True,
+            'reason': None,
+            'timestamp': Decimal(1),
+            'duration': Decimal(1),
+            'analysis': {
+                'clock_class': 6,
+                'sample_count': 2,
+            },
         },
     )

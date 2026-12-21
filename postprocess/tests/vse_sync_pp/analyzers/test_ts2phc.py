@@ -9,6 +9,7 @@ import math
 
 from vse_sync_pp.analyzers.ts2phc import (
     TimeErrorAnalyzer,
+    OffsetToGnssAnalyzer,
     TimeDeviationAnalyzer,
     MaxTimeIntervalErrorAnalyzer,
     UpdateRateAnalyzer,
@@ -246,6 +247,124 @@ class TestTimeErrorAnalyzer(TestCase, metaclass=AnalyzerTestBuilder):
                     'mean': 0,
                     'stddev': 0,
                     'variance': 0,
+                },
+            },
+        },
+    )
+
+
+class TestOffsetToGnssAnalyzer(TestCase, metaclass=AnalyzerTestBuilder):
+    """Test cases for vse_sync_pp.analyzers.ts2phc.OffsetToGnssAnalyzer"""
+    constructor = OffsetToGnssAnalyzer
+    id_ = 'ts2phc/offset-to-gnss'
+    parser = 'ts2phc/time-error'
+    expect = (
+        {
+            'requirements': None,
+            'parameters': {
+                'max-time-error/ns': 100,
+                'transient-period/s': 1,
+                'min-test-duration/s': 1,
+            },
+            'rows': (),
+            'result': "error",
+            'reason': "no data",
+            'timestamp': None,
+            'duration': None,
+            'analysis': {},
+        },
+        {
+            'requirements': None,
+            'parameters': {
+                'max-time-error/ns': 100,
+                'transient-period/s': 1,
+                'min-test-duration/s': 4,
+            },
+            'rows': (
+                TERR(Decimal(0), 0, 's2'),
+                # state s1 causes failure
+                TERR(Decimal(1), 0, 's1'),
+                TERR(Decimal(2), 0, 's2'),
+                TERR(Decimal(3), 0, 's2'),
+                TERR(Decimal(4), 0, 's2'),
+                TERR(Decimal(5), 0, 's2'),
+            ),
+            'result': False,
+            'reason': "loss of lock",
+            'timestamp': Decimal(1),
+            'duration': Decimal(4),
+            'analysis': {
+                'terror': {
+                    'units': 'ns',
+                    'min': 0,
+                    'max': 0,
+                    'range': 0,
+                    'mean': 0,
+                    'stddev': 0,
+                    'variance': 0,
+                },
+            },
+        },
+        {
+            'requirements': None,
+            'parameters': {
+                'max-time-error/ns': 100,
+                'transient-period/s': 1,
+                'min-test-duration/s': 4,
+            },
+            'rows': (
+                TERR(Decimal(0), 0, 's2'),
+                TERR(Decimal(1), 0, 's2'),
+                TERR(Decimal(2), 0, 's2'),
+                # terror of 100 is unacceptable (exclusive upper bound)
+                TERR(Decimal(3), 100, 's2'),
+                TERR(Decimal(4), 0, 's2'),
+                TERR(Decimal(5), 0, 's2'),
+            ),
+            'result': False,
+            'reason': "unacceptable time error",
+            'timestamp': Decimal(1),
+            'duration': Decimal(4),
+            'analysis': {
+                'terror': {
+                    'units': 'ns',
+                    'min': 0,
+                    'max': 100,
+                    'range': 100,
+                    'mean': 20,
+                    'stddev': round(math.sqrt(2000), 3),
+                    'variance': 2000.0,
+                },
+            },
+        },
+        {
+            'requirements': None,
+            'parameters': {
+                'max-time-error/ns': 100,
+                'transient-period/s': 1,
+                'min-test-duration/s': 4,
+            },
+            'rows': (
+                TERR(Decimal(0), 0, 's1'),
+                TERR(Decimal(1), 99, 's2'),
+                TERR(Decimal(2), -99, 's2'),
+                TERR(Decimal(3), 0, 's2'),
+                TERR(Decimal(4), 0, 's2'),
+                TERR(Decimal(5), 0, 's2'),
+            ),
+            'result': True,
+            'reason': None,
+            'timestamp': Decimal(1),
+            'duration': Decimal(4),
+            'analysis': {
+                'terror': {
+                    'units': 'ns',
+                    'min': -99,
+                    'max': 99,
+                    'range': 198,
+                    'mean': 0,
+                    'stddev': round(math.sqrt(99**2 * 2 / 4), 3),
+                    'variance': round(99**2 * 2 / 4, 3),
                 },
             },
         },

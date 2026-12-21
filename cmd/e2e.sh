@@ -317,6 +317,7 @@ add_phc_tests() {
 ["sync/G.8272/wander-MTIE-in-locked-mode/DPLL-to-PHC/PRTC-A/testimpl.py", "$PTP_DAEMON_LOGFILE", "$master_ptp_clock_dev", "$master_interface_name", $1]
 ["sync/G.8272/wander-MTIE-in-locked-mode/DPLL-to-PHC/PRTC-B/testimpl.py", "$PTP_DAEMON_LOGFILE", "$master_ptp_clock_dev", "$master_interface_name", $1]
 ["sync/G.8272/phc/update-rate/testimpl.py", "$PTP_DAEMON_LOGFILE", "$master_ptp_clock_dev", "$master_interface_name", $1]
+["sync/T-GM-KPI/ts2phc-offset-to-gnss/testimpl.py", "$PTP_DAEMON_LOGFILE", "$master_ptp_clock_dev", "$master_interface_name", $1]
 EOF
     fi
 
@@ -375,6 +376,7 @@ EOF
 ["sync/G.8272/wander-MTIE-in-locked-mode/1PPS-to-DPLL/PRTC-A/testimpl.py", "$DPLL_DEMUXED_PATH"]
 ["sync/G.8272/wander-MTIE-in-locked-mode/1PPS-to-DPLL/PRTC-B/testimpl.py", "$DPLL_DEMUXED_PATH"]
 ["sync/G.8272/phc/state-transitions/testimpl.py", "$PHC_DEMUXED_PATH"]
+["sync/T-GM-KPI/clock-class-locked/testimpl.py", "$PHC_DEMUXED_PATH"]
 ["sync/G.8275.1/sync-message-rate/testimpl.py", "$SYNC_RATE_DEMUXED_PATH"]
 ["sync/G.8275.1/announce-message-rate/testimpl.py", "$ANNOUNCE_RATE_DEMUXED_PATH"]
 ["sync/G.8275.1/delay-request-response/testimpl.py", "$DELAY_REQ_DEMUXED_PATH", "$DELAY_RESP_DEMUXED_PATH"]

@@ -1,0 +1,5 @@
+---
+display_name: "Verify PTP grandmaster clock class meets steady-state KPI target"
+parameters:
+  transient-period/s: 300
+  min-test-duration/s: 1000

@@ -17,6 +17,24 @@ class TimeErrorAnalyzer(TimeErrorAnalyzerBase):
         return self._check_missing_samples(data, *super().test(data))
 
 
+class OffsetToGnssAnalyzer(TimeErrorAnalyzerBase):
+    """Analyze ts2phc PHC-to-GNSS offset against a flat KPI target.
+
+    Unlike TimeErrorAnalyzer, the threshold here is not derived from an ITU
+    accuracy-budget percentage - it is a standalone KPI target in ns.
+    """
+    id_ = 'ts2phc/offset-to-gnss'
+    parser = 'ts2phc/time-error'
+    locked = frozenset({'s2', 's3'})
+
+    @staticmethod
+    def _compute_unacceptable(config):
+        return config.parameter('max-time-error/ns')
+
+    def test(self, data):
+        return self._check_missing_samples(data, *super().test(data))
+
+
 class TimeDeviationAnalyzer(TimeDeviationAnalyzerBase):
     """Analyze time deviation"""
     id_ = 'ts2phc/time-deviation'

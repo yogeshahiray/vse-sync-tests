@@ -1,0 +1,45 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= T-GM KPI: ts2phc offset to GNSS
+
+This test verifies a project-defined Key Performance Indicator (KPI) for the
+T-GM: the steady-state offset reported by `ts2phc` between the PHC and its
+GNSS-derived reference. Unlike the G.8272 time-error-in-locked-mode tests,
+this target is a flat KPI value, not a percentage of an ITU-T G.8272 PRTC
+accuracy budget.
+
+IMPORTANT: It is critical to note that the results of this test are only valid
+when both the test environment and the System Under Test (SUT) have been
+independently validated. While requirements on their acceptability are not
+defined here, it is noted that they include timestamping accuracy.
+
+== Goal
+
+Verify that the unfiltered `ts2phc` PHC-to-GNSS offset under normal, locked
+operating conditions is not greater than 100ns.
+
+== Scope
+
+* Ignore samples in an initial transient window
+* Verify samples in the test window
+
+== Out of scope
+
+* Independent validation of the test environment
+* Independent validation of the SUT
+* Provision SUT
+
+== Acceptance criteria
+
+1. All samples in the test window have an unfiltered PHC-to-GNSS offset
+   of less than 100ns
+2. `ts2phc` is in a locked state for the test window
+3. The test window is at least 1000 seconds long
+
+== Test procedure
+
+1. Establish normal, locked conditions
+2. Capture at least 1000 seconds of `ts2phc` log data
+3. Verify log data meets acceptance criteria
