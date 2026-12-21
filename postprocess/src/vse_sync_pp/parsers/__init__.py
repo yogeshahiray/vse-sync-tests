@@ -8,6 +8,7 @@ from . import ts2phc
 from . import phc2sys
 from . import pmc
 from . import ptp4l
+from . import ptp4l_cpu
 from . import ptp4l_sync_rate
 from . import ptp4l_announce_rate
 from . import ptp4l_delay_req
@@ -22,6 +23,7 @@ PARSERS = {
         phc2sys.TimeErrorParser,
         pmc.ClockClassParser,
         ptp4l.TimeErrorParser,
+        ptp4l_cpu.CpuUsageParser,
         ptp4l_sync_rate.SyncRateParser,
         ptp4l_announce_rate.AnnounceRateParser,
         ptp4l_delay_req.DelayReqParser,

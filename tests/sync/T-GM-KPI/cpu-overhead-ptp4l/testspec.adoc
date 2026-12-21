@@ -1,0 +1,51 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= T-GM KPI: CPU overhead (ptp4l)
+
+This test verifies a project-defined Key Performance Indicator (KPI) for the
+T-GM: the CPU overhead of the `ptp4l` process must remain under a flat
+millicpu target throughout the test. Usage is computed from the delta in
+`ptp4l`'s cumulative utime+stime, as sampled periodically from
+`/proc/<pid>/stat` inside the `linuxptp-daemon-container` (the same
+underlying data `top`/`ps` report), aggregated over non-overlapping windows
+of at least `min-interval/s`. Aggregation is necessary because
+`/proc/<pid>/stat` only has 10ms tick granularity: at the collector's ~1s
+poll cadence, a single tick of rounding noise is a large relative error, so
+a longer window is needed to average it out without masking sustained
+overuse.
+
+IMPORTANT: It is critical to note that the results of this test are only valid
+when both the test environment and the System Under Test (SUT) have been
+independently validated. While requirements on their acceptability are not
+defined here, it is noted that they include timestamping accuracy.
+
+== Goal
+
+Verify that `ptp4l`'s CPU usage under normal, locked operating conditions
+does not exceed 20 millicpu.
+
+== Scope
+
+* Ignore samples in an initial transient window
+* Verify samples in the test window
+
+== Out of scope
+
+* Independent validation of the test environment
+* Independent validation of the SUT
+* Provision SUT
+* CPU overhead of other daemon processes (ts2phc, phc2sys, gpsd, etc.)
+
+== Acceptance criteria
+
+1. No aggregation window in the test window shows `ptp4l` CPU usage of 20
+   millicpu or more
+2. The test window is at least 1000 seconds long
+
+== Test procedure
+
+1. Establish normal, locked conditions
+2. Capture at least 1000 seconds of `ptp4l` `/proc/<pid>/stat` samples
+3. Verify sampled data meets acceptance criteria
