@@ -323,10 +323,13 @@ def out_of_range(taus, samples, accuracy, limit):
     `limit` is the percentage to apply the upper limit
 
     Return `True` if any value in `samples` is out of range
+
+    A `tau` outside every range `accuracy` defines has no limit to check
+    against and is skipped, rather than treated as out of range.
     """
     for tau, sample in zip(taus, samples):
         mask = calculate_limit(accuracy, limit, tau)
-        if mask <= sample:
+        if mask is not None and mask <= sample:
             return True
     return False
 

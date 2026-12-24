@@ -11,6 +11,8 @@ from nose2.tools import params
 from vse_sync_pp.analyzers.analyzer import (
     Config,
     CollectionIsClosed,
+    calculate_limit,
+    out_of_range,
 )
 
 from .. import make_fqname
@@ -208,3 +210,24 @@ class AnalyzerTestBuilder(type):
             self.assertEqual(analyzer.analysis, analysis)
         method.__doc__ = f'Test {fqname} analyzer test result and analysis'
         return method
+
+
+class TestOutOfRange(TestCase):
+    """Test cases for vse_sync_pp.analyzers.analyzer.out_of_range"""
+
+    accuracy = {(None, 1000): lambda t: 10}
+
+    def test_tau_beyond_every_range_is_skipped(self):
+        """A tau outside every range `accuracy` defines has no limit to
+        check against, and must not be treated as out of range"""
+        self.assertIsNone(calculate_limit(self.accuracy, 100, 2000))
+        self.assertFalse(
+            out_of_range([1000, 2000], [5, 999999], self.accuracy, 100))
+
+    def test_in_range_pass(self):
+        self.assertFalse(
+            out_of_range([1000], [9], self.accuracy, 100))
+
+    def test_in_range_fail(self):
+        self.assertTrue(
+            out_of_range([1000], [10], self.accuracy, 100))
