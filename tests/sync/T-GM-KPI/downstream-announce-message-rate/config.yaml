@@ -1,0 +1,7 @@
+---
+display_name: "Verify PTP Announce message reception rate on a downstream master port (externally measured)"
+parameters:
+  expected-interval/s: 0.125
+  tolerance/%: 10
+  min-test-duration/s: 60
+  max-outliers: 2

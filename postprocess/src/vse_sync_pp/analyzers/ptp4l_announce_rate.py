@@ -80,3 +80,18 @@ class AnnounceRateAnalyzer(Analyzer):
             'interval': per_interface,
             'outliers': outliers,
         }
+
+
+class ExternalAnnounceRateAnalyzer(AnnounceRateAnalyzer):
+    """Analyze PTP Announce message transmission rate, externally measured.
+
+    Identical logic to `AnnounceRateAnalyzer` - it only ever reads
+    `timestamp` and `interface` off the collected rows - but fed from
+    Announce messages captured directly off the wire by `tcpdump` on a
+    jumphost wired to a downstream master port ('tcpdump/announce-rate'),
+    instead of a wire capture taken on the SUT itself. This verifies the
+    rate as observed by an independent downstream receiver, not just what
+    the SUT believes it sent.
+    """
+    id_ = 'ptp4l/external-announce-rate'
+    parser = 'tcpdump/announce-rate'

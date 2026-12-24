@@ -80,3 +80,19 @@ class SyncRateAnalyzer(Analyzer):
             'interval': per_interface,
             'outliers': outliers,
         }
+
+
+class ExternalSyncRateAnalyzer(SyncRateAnalyzer):
+    """Analyze PTP Sync message transmission rate, externally measured.
+
+    Identical logic to `SyncRateAnalyzer` - it only ever reads `timestamp`
+    and `interface` off the collected rows - but fed from a jumphost's
+    free-running `ptp4l` monitor log ('ptp4l/time-error') instead of a
+    wire capture taken on the SUT itself. Run with
+    `--summary_interval` matching the expected Sync interval, the monitor
+    logs one line per Sync message it actually receives, so this verifies
+    the rate as observed by an independent downstream receiver, not just
+    what the SUT believes it sent.
+    """
+    id_ = 'ptp4l/external-sync-rate'
+    parser = 'ptp4l/time-error'

@@ -1,0 +1,62 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= T-GM KPI: downstream Sync message reception rate (externally measured)
+
+This test verifies the same Per G.8275.1 section 6.2 requirement as
+`sync-message-rate` - that the PTP engine transmits Sync messages at the
+configured rate (default 16 messages per second, `logSyncInterval = -4`) -
+but as observed by an independent downstream receiver rather than a wire
+capture taken on the SUT itself. This requires an external measurement
+device (a jumphost) wired to the port under test, running `ptp4l` in
+free-running monitor mode with `--summary_interval` matching the expected
+Sync interval: the monitor then logs one line per Sync message it actually
+receives, so the interval between consecutive log lines is the interval
+between consecutive Sync messages as received, not as transmitted.
+
+This complements, rather than replaces, `sync-message-rate`: the internal
+test can confirm the SUT emitted messages on schedule even if something
+downstream (a switch, cabling, a congested link) disrupts timely delivery,
+which only an external, downstream vantage point can catch.
+
+IMPORTANT: It is critical to note that the results of this test are only valid
+when both the test environment and the System Under Test (SUT) have been
+independently validated. While requirements on their acceptability are not
+defined here, it is noted that they include timestamping accuracy.
+
+== Goal
+
+Verify that Sync messages are received at the configured rate on a
+downstream master port, as observed by an independent external receiver.
+
+== Scope
+
+* Sync message reception interval, as observed by a jumphost's free-running
+  `ptp4l` monitor wired to a downstream master port
+
+== Out of scope
+
+* Independent validation of the test environment
+* Independent validation of the SUT
+* Provision of the SUT or the external measurement device
+* Delay_Req/Delay_Resp or Announce message rates
+* Whether the SUT itself transmitted on schedule (see `sync-message-rate`)
+
+== Acceptance criteria
+
+1. The interval between consecutive Sync messages received on the monitored
+   port must remain within tolerance of the configured interval throughout
+   the test, allowing a small number of isolated out-of-tolerance intervals
+   (`max-outliers`) to accommodate momentary capture artifacts without
+   masking a sustained problem
+2. The test window is at least 60 seconds long
+
+== Test procedure
+
+1. Establish normal, locked conditions on the SUT
+2. On an external jumphost wired to a downstream port under test, run
+   `ptp4l` in free-running monitor mode, with `--summary_interval` matching
+   the expected Sync interval
+3. Compute the interval between consecutive Sync messages observed
+4. Verify the captured data meets acceptance criteria

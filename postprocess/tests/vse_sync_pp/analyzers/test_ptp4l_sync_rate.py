@@ -6,7 +6,7 @@ from unittest import TestCase
 from collections import namedtuple
 from decimal import Decimal
 
-from vse_sync_pp.analyzers.ptp4l_sync_rate import SyncRateAnalyzer
+from vse_sync_pp.analyzers.ptp4l_sync_rate import SyncRateAnalyzer, ExternalSyncRateAnalyzer
 
 from .test_analyzer import AnalyzerTestBuilder
 
@@ -230,3 +230,16 @@ class TestSyncRateAnalyzer(TestCase, metaclass=AnalyzerTestBuilder):
             },
         },
     )
+
+
+class TestExternalSyncRateAnalyzer(TestCase, metaclass=AnalyzerTestBuilder):
+    """Test cases for vse_sync_pp.analyzers.ptp4l_sync_rate.ExternalSyncRateAnalyzer
+
+    Identical logic to SyncRateAnalyzer - it only ever reads 'timestamp' and
+    'interface' off the collected rows - so the same expectations apply
+    regardless of which stream's rows are fed in.
+    """
+    constructor = ExternalSyncRateAnalyzer
+    id_ = 'ptp4l/external-sync-rate'
+    parser = 'ptp4l/time-error'
+    expect = TestSyncRateAnalyzer.expect

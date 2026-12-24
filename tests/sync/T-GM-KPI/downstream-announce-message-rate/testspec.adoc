@@ -1,0 +1,62 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= T-GM KPI: downstream Announce message reception rate (externally measured)
+
+This test verifies the same G.8275.1 section 6.2 requirement as
+`announce-message-rate` - that the PTP engine transmits Announce messages at
+the configured rate (default 8 messages per second, `logAnnounceInterval =
+-3`) - but as observed by an independent downstream receiver rather than a
+wire capture taken on the SUT itself. Unlike Sync messages, a free-running
+`ptp4l` monitor does not log a line per received Announce message (Announce
+messages drive the best master clock algorithm, not the servo's periodic
+offset summary), so this test instead uses `tcpdump` on a jumphost wired to
+the port under test, with a BPF filter matching PTP messageType 0x0B
+(Announce), to capture the arrival time of every Announce message
+independently of the SUT.
+
+This complements, rather than replaces, `announce-message-rate`: the
+internal test can confirm the SUT emitted messages on schedule even if
+something downstream (a switch, cabling, a congested link) disrupts timely
+delivery, which only an external, downstream vantage point can catch.
+
+IMPORTANT: It is critical to note that the results of this test are only valid
+when both the test environment and the System Under Test (SUT) have been
+independently validated. While requirements on their acceptability are not
+defined here, it is noted that they include timestamping accuracy.
+
+== Goal
+
+Verify that Announce messages are received at the configured rate on a
+downstream master port, as observed by an independent external receiver.
+
+== Scope
+
+* Announce message reception interval, as observed by a jumphost's
+  `tcpdump` capture wired to a downstream master port
+
+== Out of scope
+
+* Independent validation of the test environment
+* Independent validation of the SUT
+* Provision of the SUT or the external measurement device
+* Sync or Delay_Req/Delay_Resp message rates
+* Whether the SUT itself transmitted on schedule (see `announce-message-rate`)
+
+== Acceptance criteria
+
+1. The interval between consecutive Announce messages received on the
+   monitored port must remain within tolerance of the configured interval
+   throughout the test, allowing a small number of isolated out-of-tolerance
+   intervals (`max-outliers`) to accommodate momentary capture artifacts
+   without masking a sustained problem
+2. The test window is at least 60 seconds long
+
+== Test procedure
+
+1. Establish normal, locked conditions on the SUT
+2. On an external jumphost wired to a downstream port under test, run
+   `tcpdump` filtering for PTP Announce messages (messageType 0x0B)
+3. Compute the interval between consecutive Announce messages observed
+4. Verify the captured data meets acceptance criteria

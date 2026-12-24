@@ -1,0 +1,72 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= T-GM KPI: downstream Delay_Req/Delay_Resp end-to-end delay mechanism (externally measured)
+
+This test verifies the same G.8275.1 end-to-end delay mechanism requirement as
+`delay-request-response` - that the PTP engine answers every Delay_Req it
+receives with a Delay_Resp - but as observed by an independent downstream
+requester rather than a wire capture taken on the SUT itself.
+
+Unlike the internal test, which correlates each Delay_Req/Delay_Resp pair by
+the requester's PortIdentity and the message's sequence ID, this test is
+captured by `tcpdump` on a jumphost wired to the port under test: `tcpdump`'s
+text decode does not expose Delay_Req's sequence ID field in this
+environment, and since the jumphost is the sole requester on the physical
+link it captures, matching by PortIdentity or sequence ID would add no value
+anyway (at most one request can be outstanding at a time). Instead, each
+observed Delay_Req is checked for a Delay_Resp arriving before the next
+outgoing Delay_Req.
+
+This complements, rather than replaces, `delay-request-response`: the
+internal test can disambiguate concurrent requests from multiple real
+downstream clients, while this test confirms responses are actually
+delivered to an independent downstream vantage point.
+
+IMPORTANT: It is critical to note that the results of this test are only valid
+when both the test environment and the System Under Test (SUT) have been
+independently validated. While requirements on their acceptability are not
+defined here, it is noted that they include timestamping accuracy.
+
+== Goal
+
+Verify that the PTP engine responds to Delay_Req messages from a downstream
+client, per the end-to-end delay mechanism mandated by G.8275.1, as observed
+by an independent external requester.
+
+== Scope
+
+* Presence of a Delay_Resp following each Delay_Req observed on a jumphost's
+  `tcpdump` capture wired to a downstream master port
+
+== Out of scope
+
+* Independent validation of the test environment
+* Independent validation of the SUT
+* Provision of the SUT or the external measurement device
+* Sync or Announce message rates
+* Response latency between a Delay_Req and its Delay_Resp
+* Correctness of the delay value reported in a Delay_Resp
+* Peer-to-peer delay mechanism
+* Disambiguating multiple concurrent downstream requesters (see
+  `delay-request-response`)
+
+== Acceptance criteria
+
+. Per https://www.itu.int/rec/T-REC-G.8275.1-202211-I/e[G.8275.1], which
+  mandates the end-to-end delay mechanism, the PTP engine must answer every
+  Delay_Req it receives from a downstream client with a Delay_Resp.
+. Every Delay_Req observed must be followed by a Delay_Resp before the next
+  outgoing Delay_Req, throughout the test.
+
+== Test procedure
+
+. Establish normal, locked conditions on the SUT
+. On an external jumphost wired to a downstream port under test, run
+  `tcpdump` filtering for PTP Delay_Req messages (messageType 0x01) and,
+  separately, Delay_Resp messages (messageType 0x09)
+. For each captured Delay_Req, check whether a Delay_Resp was captured
+  before the next outgoing Delay_Req
+. Ensure every observed Delay_Req is answered, for at least the minimum
+  test duration and minimum number of requests

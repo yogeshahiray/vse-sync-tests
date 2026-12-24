@@ -6,7 +6,7 @@ from unittest import TestCase
 from collections import namedtuple
 from decimal import Decimal
 
-from vse_sync_pp.analyzers.ptp4l_announce_rate import AnnounceRateAnalyzer
+from vse_sync_pp.analyzers.ptp4l_announce_rate import AnnounceRateAnalyzer, ExternalAnnounceRateAnalyzer
 
 from .test_analyzer import AnalyzerTestBuilder
 
@@ -230,3 +230,16 @@ class TestAnnounceRateAnalyzer(TestCase, metaclass=AnalyzerTestBuilder):
             },
         },
     )
+
+
+class TestExternalAnnounceRateAnalyzer(TestCase, metaclass=AnalyzerTestBuilder):
+    """Test cases for vse_sync_pp.analyzers.ptp4l_announce_rate.ExternalAnnounceRateAnalyzer
+
+    Identical logic to AnnounceRateAnalyzer - it only ever reads 'timestamp'
+    and 'interface' off the collected rows - so the same expectations apply
+    regardless of which stream's rows are fed in.
+    """
+    constructor = ExternalAnnounceRateAnalyzer
+    id_ = 'ptp4l/external-announce-rate'
+    parser = 'tcpdump/announce-rate'
+    expect = TestAnnounceRateAnalyzer.expect
