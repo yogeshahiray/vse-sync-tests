@@ -116,6 +116,216 @@ podman run \
   quay.io/redhat-partner-solutions/vse-sync-test:latest
 ----
 
+== T-GM/T-BC Downstream Capture (jumphost)
+
+Some T-GM and T-BC KPIs can only be verified by a device external to the
+SUT - in particular, a downstream master port's actual time error, which a
+jumphost wired to that port measures by running its own `ptp4l` in
+free-running monitor mode (so it observes offset without disciplining its
+own clock). `tests/sync/T-GM-KPI/downstream-master-port-time-error`
+(PRTC-A/PRTC-B variants), `tests/sync/T-BC-KPI/downstream-master-port-time-error`,
+`tests/sync/T-BC-KPI/downstream-master-port-filtered-time-error`,
+`tests/sync/T-BC-KPI/downstream-master-port-constant-time-error`,
+`tests/sync/T-BC-KPI/downstream-master-port-dynamic-time-error`,
+`tests/sync/T-BC-KPI/downstream-master-port-high-pass-dynamic-time-error`,
+`tests/sync/T-BC-KPI/downstream-master-port-relative-constant-time-error`,
+`tests/sync/T-BC-KPI/downstream-master-port-relative-dynamic-time-error`,
+`tests/sync/T-GM-Holdover/holdover-in-spec-offset-external`,
+`tests/sync/T-GM-Holdover/holdover-performance-metrics-external` and
+`tests/sync/T-GM-KPI/downstream-sync-message-rate` (the same monitor log
+also reveals the interval between received Sync messages, verifying the
+configured rate as seen by an independent downstream receiver) all use this
+mechanism. `tests/sync/T-GM-KPI/downstream-announce-message-rate` verifies
+the same thing for Announce messages, which that monitor log does not
+capture, so it instead runs its own `tcpdump` capture on the jumphost,
+filtering for PTP Announce messages.
+`tests/sync/T-GM-KPI/downstream-delay-request-response` likewise runs its
+own `tcpdump` captures, filtering separately for Delay_Req and Delay_Resp
+messages, to verify every Delay_Req the jumphost sends is answered - since
+the jumphost is the sole requester on the link it captures, this is
+checked by arrival order rather than by matching PortIdentity/sequence ID
+the way the SUT-side `delay-request-response` test does.
+`tests/sync/T-BC-KPI/downstream-master-port-filtered-time-error` reuses the
+same capture as `downstream-master-port-time-error`, low-pass filters it
+(first order, 0.1Hz bandwidth), and checks the peak against the G.8273.2
+Table 7-2 max|TEL| limit, which applies to Class D only - its verdict
+therefore depends on the T-BC's declared compliance class, read from the
+applied `PtpConfig`'s `ptpSettings.complianceClass` (or
+`CAMPAIGN_COMPLIANCE_CLASS` as a fallback): Class C gets a baseline report
+with no verdict, and an undeclared class is reported as inconclusive rather
+than assumed.
+`tests/sync/T-BC-KPI/downstream-master-port-constant-time-error` also
+reuses that same capture, estimating constant time error (cTE) as the
+arithmetic mean of the time error over the test window (per ITU-T G.8260)
+and checking it against the G.8273.2 Class C +/-10ns limit; the signed mean
+is reported, not just its magnitude, since a consistent one-sided cTE is
+diagnostically significant.
+`tests/sync/T-BC-KPI/downstream-master-port-dynamic-time-error` also reuses
+that same capture, low-pass filtering it the same way as
+`downstream-master-port-filtered-time-error` to get the dTEL sequence, then
+computing MTIE and TDEV over it for tau from 1s up to 1000s and checking
+both against the G.8273.2 Table 7-4 constant-temperature masks (MTIE <=
+10ns, TDEV <= 2ns) - not the separate, out-of-scope 10,000s
+variable-temperature mask. TDEV's confidence interval needs roughly 12
+observation windows per tau, so a capture shorter than 12000s evaluates
+TDEV over a correspondingly shorter range of tau; the longest tau actually
+evaluated is reported rather than overclaiming coverage.
+`tests/sync/T-BC-KPI/downstream-master-port-high-pass-dynamic-time-error`
+also reuses that same capture, applying the high-pass filter complementary
+to the same 0.1Hz low-pass (raw time error minus its own low-pass filtered
+version, which cancels both cTE and dTEL) to get the dTEH sequence, and
+checks its peak-to-peak amplitude against the G.8273.2 Class C 30ns limit -
+peak-to-peak, not peak absolute value, since the latter would be roughly
+twice as strict for a symmetric signal and would fail conforming hardware.
+`tests/sync/T-BC-KPI/downstream-master-port-relative-constant-time-error`
+is different from the rest of this family: it compares cTE *between* ports
+rather than judging one port alone, so it needs every PTP port's capture at
+once rather than one per test instance - it relies on the per-port jumphost
+captures above already running simultaneously, sharing the jumphost's own
+clock, to satisfy the "relative" measurement's simultaneity requirement
+without a dedicated multi-channel analyser. It checks the worst-case cTE
+difference across every port pair against the G.8273.2 Class C 12ns limit.
+It covers PTP output ports only - the equivalent requirement across 1PPS
+ports needs multi-channel time-interval analyser hardware this harness
+doesn't have.
+`tests/sync/T-BC-KPI/downstream-master-port-relative-dynamic-time-error`
+reuses that same simultaneous multi-port capture, forming the time error
+difference sequence for every port pair, low-pass filtering it the same way
+as `downstream-master-port-filtered-time-error`, and checking the MTIE of
+each filtered difference over tau from 1s up to 1000s against the G.8273.2
+Class C 14ns limit. A constant per-port offset cancels in the difference
+before filtering, so this result is independent of
+`downstream-master-port-relative-constant-time-error` - a cTER failure
+there does not by itself imply a failure here, and the two are reported
+separately. Like cTER, it covers PTP output ports only.
+This is optional
+and off by default, entirely
+driven by environment variables rather than flags so it can be set with
+`-e`:
+
+[cols="1,1,2"]
+|===
+|Variable |Default |Purpose
+
+|`JUMPHOST_IP`
+|_(unset)_
+|Jumphost address. Unset skips downstream capture and its tests entirely in `-m gm`/`-m gm-holdover`/`-m bc`; required in `-m bc-holdover`
+
+|`JUMPHOST_SSH_USER`
+|`root`
+|SSH user for the jumphost
+
+|`JUMPHOST_SSH_KEY`
+|_(unset)_
+|Path to an SSH identity file. Omit to use the default identity/agent
+
+|`JUMPHOST_PORT_MAP`
+|`-m gm`/`-m gm-holdover`: `eno8803np1=eno2np1,enp108s0f1np1=eno2np3,enp110s0f2np2=eno2np2,eno8703np0=eno1np1`; `-m bc`/`-m bc-holdover`: same minus `eno8703np0=eno1np1` (kept free for the jumphost's own `ptp4l-gm.service`)
+|Comma-separated `sut-iface=jumphost-iface` pairs: which jumphost port is wired to which SUT downstream port
+
+|`JUMPHOST_PTP_DOMAIN`
+|`24`
+|PTP `domainNumber` the monitor instances must match to parse the SUT's downstream PTP traffic - must match whichever `PtpConfig` profile is active (T-GM and T-BC profiles may use different domains)
+
+|`CAMPAIGN_COMPLIANCE_CLASS`
+|_(unset)_
+|`-m bc` only. Declared T-BC G.8273.2 compliance class ("C" or "D"), used by `downstream-master-port-filtered-time-error` as a fallback only when no PtpConfig `ptpSettings.complianceClass` can be read (e.g. no cluster present). Unset means undeclared
+|===
+
+Passwordless SSH to the jumphost must already work for the configured
+user/key. Mount the identity file read-only and point `JUMPHOST_SSH_KEY` at
+its in-container path:
+
+[source,shell]
+----
+podman run \
+  -v ~/kubeconfig:/usr/vse/kubeconfig:Z \
+  -v /home/redhat/tmp/data:/usr/vse/data:Z \
+  -v ~/.ssh/jumphost_id_rsa:/keys/jumphost_id_rsa:ro,Z \
+  -e PTPTESTMODE=bc \
+  -e JUMPHOST_IP=192.168.170.37 \
+  -e JUMPHOST_SSH_KEY=/keys/jumphost_id_rsa \
+  quay.io/redhat-partner-solutions/vse-sync-test:latest
+----
+
+== T-BC Class C Noise Tolerance
+
+`tests/sync/T-BC-KPI/noise-tolerance` verifies the T-BC/T-TSC tolerates
+dynamic time error noise at its PTP input matching the G.8271.1 clause 7.3
+network limit without losing lock, switching upstream reference, or raising
+an alarm (PERF-TBC002-R1). The same test also covers PERF-TBC002-R2 ("No
+Alarms" under the G.8273.2 section 7.2 maximum tolerable noise level): the
+checks the two requirements ask for - no state change, no alarms, no
+reference switch - are identical, and this harness has no noise generator
+to distinguish the two input profiles either way, so R1 and R2 share one
+test instead of duplicating the same checks under two names. It runs
+unconditionally in `-m bc` mode, since it reads only the SUT's own
+already-collected daemon log (the same log `ptp4l-offset-to-grandmaster`
+uses) for lock-state and reference-selection evidence; if a jumphost is
+also configured, it reports the primary downstream port's output time
+error alongside, for context only - G.8273.2 sets no output limit under
+tolerance conditions.
+
+IMPORTANT: Generating and verifying the G.8271.1 noise mask itself needs a
+PTP impairment generator or analyser in emulated-GM mode wired upstream of
+the SUT - this harness has no such hardware. This test judges the SUT's
+response from data already collected; see its testspec.adoc for the full
+scope and gap.
+
+== T-BC Holdover Tests
+
+`tests/sync/T-BC-Holdover/` verifies T-BC behaviour after losing its
+upstream PTP reference (a T-BC's reference is a PTP master, not GNSS, so
+this requires the jumphost from the previous section). These tests need the
+test harness to deliberately stop the jumphost's grandmaster part way
+through collection, so they cannot be run alongside a regular `-m bc` run:
+the regular T-BC KPI tests assume an uninterrupted locked window and would
+fail against a dataset containing a deliberate upstream PTP outage.
+
+Nine tests share one collection run: `holdover-entry-time` and
+`holdover-clock-class` are measured externally, via PMC `GET
+PARENT_DATA_SET` against the jumphost (a T-BC's own
+`GRANDMASTER_SETTINGS_NP` reflects local-GM settings, not what it is
+relaying downstream); `holdover-time-error` and
+`holdover-performance-metrics` reuse the same DPLL physics-model mechanism
+as their T-GM counterparts unchanged; `holdover-performance-metrics-external`
+reports the same metrics computed instead from the jumphost's independently-measured
+downstream port time error, using the same externally-polled clockClass
+`holdover-entry-time` uses to identify the holdover window;
+`holdover-model-conservatism` asserts that the DPLL's self-reported model
+never under-reports that externally-measured time error by more than a
+configured measurement uncertainty - the part of a G.8273.2 Class C holdover
+accuracy requirement that's assertable today even though its MTIE mask is
+still FFS; `holdover-mtie` reports a baseline-only MTIE curve (no verdict)
+of that same externally-measured time error, for future specification
+compliance once a Class C holdover MTIE mask is defined;
+`state-change-event-latency` checks
+`cloud-event-proxy` publish latency, same as the T-GM equivalent;
+`cpu-overhead-ptp4l` checks `ptp4l` CPU overhead, unrelated to the upstream
+PTP outage itself but included so `bc-holdover` runs get the same coverage
+as `-m bc`.
+
+They have their own `e2e.sh` test mode, `bc-holdover`, which requires
+`JUMPHOST_IP` and stops the jumphost's `ptp4l-gm.service` partway through
+the collection window, then restores it, and only runs the holdover tests
+against the result:
+
+[source,shell]
+----
+JUMPHOST_IP=10.6.6.10 ./cmd/e2e.sh -d 600s -m bc-holdover ~/kubeconfig
+----
+
+`HOLDOVER_INJECT_DELAY`/`HOLDOVER_WINDOW` control the fault injection
+timing. The default (120s/90s) is only long enough for
+`holdover-entry-time` - `holdover-clock-class` and `holdover-time-error`
+need the outage to last at least the SUT's configured holdover timeout to
+produce a meaningful result:
+
+[source,shell]
+----
+JUMPHOST_IP=10.6.6.10 HOLDOVER_WINDOW=14700 ./cmd/e2e.sh -d 15000s -m bc-holdover ~/kubeconfig
+----
+
 == Development Setup
 
 For a local setup you can use to develop and integrate changes:

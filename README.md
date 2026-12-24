@@ -103,6 +103,291 @@ time-error tests) with a new `UpdateRateAnalyzer`
 between consecutive logged offsets never exceeds the configured maximum — no
 new collector is needed.
 
+#### T-GM holdover tests
+
+`tests/sync/T-GM-Holdover/` verifies T-GM behaviour after losing its GNSS
+reference. Unlike the other T-GM KPI tests, these need the test harness to
+deliberately break GNSS reception part way through collection, so they
+cannot be run alongside a regular T-GM run: the other T-GM KPI tests
+(`clock-class-locked`, `cpu-overhead-ptp4l`, `ts2phc-offset-to-gnss`, ...)
+assume an uninterrupted locked window and would fail against a dataset
+containing an intentional outage. Eight tests share one collection run:
+
+* `holdover-entry-time` - how quickly the clock leaves the locked state
+  after GNSS loss
+* `holdover-clock-class` - that the clock legally progresses from holdover
+  to freerun once its holdover budget is exhausted, rather than staying
+  falsely "in spec" indefinitely
+* `holdover-time-error` - that the DPLL's own physics-model-projected time
+  error (there is no independent reference during the outage to measure
+  against directly) stays within target by the configured holdover duration
+* `holdover-performance-metrics` - informational, not pass/fail: actual
+  holdover drift performance depends on the SUT's own oscillator quality, so
+  this reports the observed offset statistics, holdover duration and drift
+  rate for operators to judge against their own deployment's requirements,
+  rather than grading them against a fixed target
+* `holdover-in-spec-offset` - that, specifically while the clock is
+  classified holdover in-spec, the DPLL's projected time error stays within
+  the tighter in-spec offset budget (as opposed to `holdover-time-error`'s
+  looser out-of-spec threshold checked over the whole holdover duration).
+  Like `holdover-entry-time`, this only needs the short default fault
+  injection window, not the full configured holdover duration
+* `holdover-in-spec-offset-external` - the same in-spec offset check as
+  `holdover-in-spec-offset`, but against a jumphost's externally-measured
+  downstream time error instead of the DPLL's self-reported offset. Only
+  present when a jumphost is configured (see "T-GM/T-BC downstream capture"
+  below) - one instance per SUT downstream port it's wired to
+* `holdover-performance-metrics-external` - the same informational metrics as
+  `holdover-performance-metrics`, but computed from a jumphost's
+  externally-measured downstream time error instead of the DPLL's
+  self-reported offset. Only present when a jumphost is configured - one
+  instance per SUT downstream port it's wired to
+* `state-change-event-latency` - how quickly `cloud-event-proxy` publishes a
+  CloudEvent after the state change it reports actually occurred. This isn't
+  holdover-specific (it applies to any published CloudEvent), but it runs
+  here because GNSS fault injection is the only reliable way in this suite
+  to produce state changes - and therefore events - to measure
+
+They have their own `e2e.sh` test mode, `gm-holdover`, which collects data
+as normal but also disables the GNSS antenna (via `ubxtool`, run against the
+`linuxptp-daemon` pod) partway through the collection window, then restores
+it, and only runs the holdover tests against the result:
+
+```bash
+./cmd/e2e.sh -d 600s -m gm-holdover -n <nodeName> ~/kubeconfig
+```
+
+The default fault injection timing above (`HOLDOVER_INJECT_DELAY`/
+`HOLDOVER_WINDOW`, default 120s/90s) is only long enough for
+`holdover-entry-time`. `holdover-clock-class` and `holdover-time-error` need
+GNSS to stay down for at least the SUT's configured holdover timeout
+(`HardwareConfig`'s `localHoldoverTimeout`, several hours by default) to
+produce a meaningful result, so for a full run override `HOLDOVER_WINDOW`
+(and `-d`) accordingly, e.g. for a 4-hour `localHoldoverTimeout`:
+
+```bash
+HOLDOVER_WINDOW=14700 ./cmd/e2e.sh -d 15000s -m gm-holdover -n <nodeName> ~/kubeconfig
+```
+
+`e2e.sh` validates that `-d`'s duration comfortably exceeds the fault
+injection timing before starting collection. Getting the full picture of a
+T-GM therefore takes two separate runs:
+
+```bash
+./cmd/e2e.sh -d 2000s -n <nodeName> ~/kubeconfig                               # T-GM steady-state KPIs (mode: gm, the default)
+HOLDOVER_WINDOW=14700 ./cmd/e2e.sh -d 15000s -m gm-holdover -n <nodeName> ~/kubeconfig  # T-GM holdover tests
+```
+
+#### T-GM/T-BC downstream capture (jumphost)
+
+Some T-GM and T-BC KPIs can't be verified from inside the SUT itself - in
+particular, a downstream master port's actual time error can only be
+measured independently, by an external device wired to that port.
+`tests/sync/T-GM-KPI/downstream-master-port-time-error` (PRTC-A/PRTC-B
+variants), `tests/sync/T-BC-KPI/downstream-master-port-time-error`,
+`tests/sync/T-BC-KPI/downstream-master-port-filtered-time-error`,
+`tests/sync/T-BC-KPI/downstream-master-port-constant-time-error`,
+`tests/sync/T-BC-KPI/downstream-master-port-dynamic-time-error`,
+`tests/sync/T-BC-KPI/downstream-master-port-high-pass-dynamic-time-error`,
+`tests/sync/T-BC-KPI/downstream-master-port-relative-constant-time-error`,
+`tests/sync/T-BC-KPI/downstream-master-port-relative-dynamic-time-error`,
+`tests/sync/T-GM-Holdover/holdover-in-spec-offset-external`,
+`tests/sync/T-GM-Holdover/holdover-performance-metrics-external`,
+`tests/sync/T-GM-KPI/downstream-sync-message-rate`,
+`tests/sync/T-GM-KPI/downstream-announce-message-rate` and
+`tests/sync/T-GM-KPI/downstream-delay-request-response` do this with a
+jumphost: a separate host wired to the SUT's downstream ports, running its
+own `ptp4l` in free-running monitor mode on each one (so it observes offset
+without disciplining its own clock - the raw offset it measures is then the
+port's actual time error, not a self-reported value from the SUT; the same
+monitor log also reveals the interval between received Sync messages, used
+by `downstream-sync-message-rate` to verify the configured rate as seen by
+an independent downstream receiver, not just what the SUT believes it
+sent). Announce messages aren't logged by that monitor, so
+`downstream-announce-message-rate` instead runs its own `tcpdump` capture
+on the jumphost, filtering for PTP Announce messages, to verify their
+reception rate the same way. `downstream-delay-request-response` likewise
+runs its own `tcpdump` captures, filtering separately for Delay_Req and
+Delay_Resp messages, to verify every Delay_Req the jumphost sends is
+answered - since the jumphost is the sole requester on the link it
+captures, this is checked by arrival order rather than by matching
+PortIdentity/sequence ID the way the SUT-side `delay-request-response`
+test does. `downstream-master-port-filtered-time-error` reuses the same
+capture as `downstream-master-port-time-error`, low-pass filters it (first
+order, 0.1Hz bandwidth), and checks the peak against the G.8273.2 Table 7-2
+max|TEL| limit - a limit that applies to Class D only. Its verdict therefore
+depends on the T-BC's declared compliance class, read from the applied
+`PtpConfig`'s `ptpSettings.complianceClass` (or `CAMPAIGN_COMPLIANCE_CLASS`
+as a fallback): Class C gets a baseline report with no verdict, and an
+undeclared class is reported as inconclusive rather than assumed.
+`downstream-master-port-constant-time-error` also reuses that same capture,
+estimating constant time error (cTE) as the arithmetic mean of the time
+error over the test window (per ITU-T G.8260) and checking it against the
+G.8273.2 Class C +/-10ns limit; the signed mean is reported, not just its
+magnitude, since a consistent one-sided cTE is diagnostically significant.
+`downstream-master-port-dynamic-time-error` also reuses that same capture,
+low-pass filtering it the same way as `downstream-master-port-filtered-time-error`
+to get the dTEL sequence, then computing MTIE and TDEV over it for tau from
+1s up to 1000s and checking both against the G.8273.2 Table 7-4
+constant-temperature masks (MTIE <= 10ns, TDEV <= 2ns) - not the separate,
+out-of-scope 10,000s variable-temperature mask. TDEV's confidence interval
+needs roughly 12 observation windows per tau, so a capture shorter than
+12000s evaluates TDEV over a correspondingly shorter range of tau; the
+longest tau actually evaluated is reported rather than overclaiming
+coverage. `downstream-master-port-high-pass-dynamic-time-error` also reuses
+that same capture, applying the high-pass filter complementary to the same
+0.1Hz low-pass (raw time error minus its own low-pass filtered version,
+which cancels both cTE and dTEL) to get the dTEH sequence, and checks its
+peak-to-peak amplitude against the G.8273.2 Class C 30ns limit - peak-to-peak,
+not peak absolute value, since the latter would be roughly twice as strict
+for a symmetric signal and would fail conforming hardware.
+`downstream-master-port-relative-constant-time-error` is different from the
+rest of this family: it compares cTE *between* ports rather than judging one
+port alone, so it needs every PTP port's capture at once rather than one per
+test instance - it relies on the per-port jumphost captures above already
+running simultaneously, sharing the jumphost's own clock, to satisfy the
+"relative" measurement's simultaneity requirement without a dedicated
+multi-channel analyser. It checks the worst-case cTE difference across every
+port pair against the G.8273.2 Class C 12ns limit. It covers PTP output
+ports only - the equivalent requirement across 1PPS ports needs
+multi-channel time-interval analyser hardware this harness doesn't have.
+`downstream-master-port-relative-dynamic-time-error` reuses that same
+simultaneous multi-port capture, forming the time error difference sequence
+for every port pair, low-pass filtering it the same way as
+`downstream-master-port-filtered-time-error`, and checking the MTIE of each
+filtered difference over tau from 1s up to 1000s against the G.8273.2
+Class C 14ns limit. A constant per-port offset cancels in the difference
+before filtering, so this result is independent of
+`downstream-master-port-relative-constant-time-error` - a cTER failure
+there does not by itself imply a failure here, and the two are reported
+separately. Like cTER, it covers PTP output ports only.
+
+This is entirely optional and off by default - a dataset collected without
+it simply won't include this test. It's also entirely configured via
+environment variables rather than flags, since the primary use case is
+running the container with the variables passed via `-e`:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `JUMPHOST_IP` | _(unset)_ | Jumphost address. Unset skips downstream capture and its tests entirely in `-m gm`/`-m gm-holdover`/`-m bc`; required in `-m bc-holdover` |
+| `JUMPHOST_SSH_USER` | `kni` | SSH user for the jumphost |
+| `JUMPHOST_SSH_KEY` | _(unset)_ | Path to an SSH identity file. Omit to use the default identity/agent |
+| `JUMPHOST_PORT_MAP` | `-m gm`/`-m gm-holdover`: `eno8803np1=eno2np1,enp108s0f1np1=eno2np3,enp110s0f2np2=eno2np2,eno8703np0=eno1np1`; `-m bc`/`-m bc-holdover`: same minus `eno8703np0=eno1np1` (that port must stay free for the jumphost's own `ptp4l-gm.service`) | Comma-separated `sut-iface=jumphost-iface` pairs describing which jumphost port is wired to which SUT downstream port |
+| `JUMPHOST_PTP_DOMAIN` | `24` | PTP `domainNumber` the monitor instances must match to parse the SUT's downstream PTP traffic - this must match whichever `PtpConfig` profile is active (T-GM and T-BC profiles may use different domains) |
+| `CAMPAIGN_COMPLIANCE_CLASS` | _(unset)_ | `-m bc` only. Declared T-BC G.8273.2 compliance class ("C" or "D"), used by `downstream-master-port-filtered-time-error` as a fallback only when no PtpConfig `ptpSettings.complianceClass` can be read (e.g. no cluster present). Unset means undeclared |
+
+```bash
+JUMPHOST_IP=10.6.6.10 ./cmd/e2e.sh -d 2000s -m gm ~/kubeconfig             # T-GM, with downstream capture
+JUMPHOST_IP=10.6.6.10 ./cmd/e2e.sh -d 600s -m gm-holdover ~/kubeconfig     # T-GM holdover, with downstream capture
+JUMPHOST_IP=10.6.6.10 ./cmd/e2e.sh -d 2000s -m bc ~/kubeconfig             # T-BC, with downstream capture
+```
+
+Passwordless SSH to the jumphost must already work for whichever user/key is
+configured. Running from a container, mount the identity file in read-only
+and point `JUMPHOST_SSH_KEY` at its in-container path:
+
+```bash
+podman run \
+  -v ~/kubeconfig:/usr/vse/kubeconfig:Z \
+  -v ~/data:/usr/vse/data:Z \
+  -v ~/.ssh/jumphost_id_rsa:/keys/jumphost_id_rsa:ro,Z \
+  -e PTPTESTMODE=bc \
+  -e JUMPHOST_IP=192.168.170.37 \
+  -e JUMPHOST_SSH_KEY=/keys/jumphost_id_rsa \
+  vse-sync-test
+```
+
+#### T-BC Class C noise tolerance
+
+`tests/sync/T-BC-KPI/noise-tolerance` verifies the T-BC/T-TSC tolerates
+dynamic time error noise at its PTP input matching the G.8271.1 clause 7.3
+network limit without losing lock, switching upstream reference, or
+raising an alarm (PERF-TBC002-R1). The same test also covers
+PERF-TBC002-R2 ("No Alarms" under the G.8273.2 section 7.2 maximum
+tolerable noise level): the checks the two requirements ask for - no state
+change, no alarms, no reference switch - are identical, and this harness
+has no noise generator to distinguish the two input profiles either way,
+so R1 and R2 share one test instead of duplicating the same checks under
+two names. It runs unconditionally in `-m bc` mode, since it reads only
+the SUT's own already-collected daemon log (the same log
+`ptp4l-offset-to-grandmaster` uses) for lock-state and
+reference-selection evidence; if a jumphost is also configured, it reports
+the primary downstream port's output time error alongside, for context
+only - G.8273.2 sets no output limit under tolerance conditions.
+
+IMPORTANT: Generating and verifying the G.8271.1 noise mask itself needs a
+PTP impairment generator or analyser in emulated-GM mode wired upstream of
+the SUT - this harness has no such hardware. This test judges the SUT's
+response from data already collected; see its testspec.adoc for the full
+scope and gap.
+
+#### T-BC holdover tests
+
+`tests/sync/T-BC-Holdover/` verifies T-BC behaviour after losing its
+upstream PTP reference (a T-BC's reference is a PTP master, not GNSS, so
+this requires the jumphost from the previous section rather than `ubxtool`).
+Like T-GM holdover tests, these need the test harness to deliberately break
+the reference part way through collection, so they cannot be run alongside
+a regular `-m bc` run. Nine tests share one collection run:
+
+* `holdover-entry-time` - how quickly the clock leaves the locked state
+  after upstream PTP loss, measured externally via PMC `GET
+  PARENT_DATA_SET` against the jumphost (a T-BC's own
+  `GRANDMASTER_SETTINGS_NP` reflects local-GM settings, not what it is
+  relaying downstream, so unlike the T-GM equivalent, this can't be measured
+  from the SUT itself)
+* `holdover-clock-class` - that the clockClass the T-BC relays/self-declares
+  downstream stays within a configurable holdover ladder and eventually
+  reaches a configurable freerun value, measured the same way. Unlike
+  T-GM's fixed GNSS-loss state machine, the exact IEEE 1588/ITU-T G.8275.1
+  values a deployment's profile uses are configurable (`config.yaml`),
+  since this project doesn't assert a single universal ladder
+* `holdover-time-error` and `holdover-performance-metrics` - reuse the same
+  DPLL physics-model mechanism as their T-GM counterparts unchanged: the
+  DPLL's self-reported holdover offset doesn't depend on whether the node is
+  acting as a T-GM or T-BC
+* `holdover-performance-metrics-external` - the same informational metrics
+  as `holdover-performance-metrics`, but computed from the jumphost's
+  independently-measured downstream port time error instead of the DPLL's
+  self-reported projection, with the holdover window identified from the
+  same externally-polled clockClass `holdover-entry-time` uses
+* `holdover-model-conservatism` - whether the DPLL's self-reported holdover
+  time-error model is conservative relative to that same externally-measured
+  time error (i.e. the model never under-reports the real error by more
+  than a configured measurement uncertainty), the one part of a G.8273.2
+  Class C holdover accuracy requirement that's assertable today even though
+  its MTIE mask is still FFS
+* `holdover-mtie` - a baseline-only Maximum Time Interval Error report
+  (no pass/fail verdict) of that same externally-measured time error during
+  holdover, for future specification compliance once a Class C holdover
+  MTIE mask is defined
+* `state-change-event-latency` - same `cloud-event-proxy` publish-latency
+  check as the T-GM equivalent, run here because the upstream PTP fault
+  injection is this suite's only reliable way to produce state changes to
+  measure
+* `cpu-overhead-ptp4l` - same `ptp4l` CPU overhead check as `T-BC-KPI`'s
+  test of the same name, included here too so `bc-holdover` runs get the
+  same coverage; unrelated to the upstream PTP outage itself
+
+They have their own `e2e.sh` test mode, `bc-holdover`, which requires
+`JUMPHOST_IP` (see above) and stops the jumphost's `ptp4l-gm.service`
+partway through the collection window, then restores it, and only runs the
+holdover tests against the result:
+
+```bash
+JUMPHOST_IP=10.6.6.10 ./cmd/e2e.sh -d 600s -m bc-holdover ~/kubeconfig
+```
+
+As with `gm-holdover`, `HOLDOVER_INJECT_DELAY`/`HOLDOVER_WINDOW` control the
+fault injection timing (shared across both holdover modes), and the default
+(120s/90s) is only long enough for `holdover-entry-time` -
+`holdover-clock-class` and `holdover-time-error` need the outage to last at
+least the SUT's configured holdover timeout to produce a meaningful result:
+
+```bash
+JUMPHOST_IP=10.6.6.10 HOLDOVER_WINDOW=14700 ./cmd/e2e.sh -d 15000s -m bc-holdover ~/kubeconfig
+```
+
 ### Post-Processing (`postprocess/`)
 
 Python library (`vse_sync_pp`) for parsing, demuxing, analyzing, and plotting
@@ -146,6 +431,13 @@ Omit the kubeconfig to skip data collection and re-analyze existing data:
 ```bash
 ./cmd/e2e.sh
 ```
+
+By default this runs the T-GM steady-state KPI suite (`-m gm`). Boundary
+clock testing uses `-m bc`. Holdover tests are separate runs, `-m
+gm-holdover` and `-m bc-holdover` - see [T-GM holdover
+tests](#t-gm-holdover-tests) and [T-BC holdover
+tests](#t-bc-holdover-tests) above for why they can't be combined with the
+regular steady-state runs.
 
 See [README.adoc](README.adoc) for detailed usage instructions including MNO
 cluster support and boundary clock testing.
