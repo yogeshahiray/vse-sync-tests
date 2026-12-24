@@ -33,6 +33,15 @@ ANNOUNCE_RATE_DEMUXED_PATH=$ARTEFACTDIR/announce-rate.demuxed
 DELAY_REQ_DEMUXED_PATH=$ARTEFACTDIR/delay-req.demuxed
 DELAY_RESP_DEMUXED_PATH=$ARTEFACTDIR/delay-resp.demuxed
 PTP4L_CPU_DEMUXED_PATH=$ARTEFACTDIR/ptp4l-cpu.demuxed
+GNSS_FAULT_EVENT_FILE=$ARTEFACTDIR/gnss-fault-event.json
+BC_DPLL_INTERFACES_FILE=$ARTEFACTDIR/bc-dpll-interfaces.json
+CLOUD_EVENT_PROXY_LOGFILE=$DATADIR/cloud-event-proxy.log
+CLOUD_EVENT_DEMUXED_PATH=$ARTEFACTDIR/cloud-event.demuxed
+JUMPHOST_KNOWN_HOSTS=$ARTEFACTDIR/jumphost-known-hosts
+JUMPHOST_PTP_FAULT_EVENT_FILE=$ARTEFACTDIR/jumphost-ptp-fault-event.json
+JUMPHOST_CLOCK_CLASS_LOGFILE=$DATADIR/jumphost-clock-class.log
+JUMPHOST_CLOCK_OFFSET_FILE=$ARTEFACTDIR/jumphost-clock-offset.json
+PTP_COMPLIANCE_CLASS_FILE=$ARTEFACTDIR/ptp-compliance-class.json
 
 ENVJSONRAW="$ARTEFACTDIR/env.json.raw"
 ENVJSON="$DATADIR/env.json"
@@ -50,7 +59,47 @@ DURATION=2000s
 NAMESPACE=openshift-ptp
 NODE_NAME="$PTPNODENAME"
 DIFF_LOG=0
-TEST_MODE="${PTPTESTMODE:-gm}" # Options: "gm" (T-GM), "bc" (boundary clock)
+TEST_MODE="${PTPTESTMODE:-gm}" # Options: "gm" (T-GM), "bc" (boundary clock), "gm-holdover" (T-GM holdover tests), "bc-holdover" (T-BC holdover tests)
+
+# "gm-holdover" mode induces a GNSS outage part way through collection, via
+# ubxtool, to exercise holdover. "bc-holdover" mode induces an upstream PTP
+# outage instead (stopping the jumphost's GM), since a T-BC's reference is a
+# PTP master, not a GNSS receiver - see JUMPHOST_* below. Both reuse these
+# same two variables to control the timing of that outage; collection
+# DURATION must comfortably exceed their sum.
+#
+# The default HOLDOVER_WINDOW (90s) is only long enough for the
+# holdover-entry-time test. holdover-clock-class and holdover-time-error
+# need the outage to last at least the SUT's configured holdover timeout
+# (HardwareConfig localHoldoverTimeout, several hours by default) to see a
+# meaningful result - override HOLDOVER_WINDOW (and DURATION) accordingly,
+# e.g. HOLDOVER_WINDOW=14700 for a 4-hour localHoldoverTimeout.
+HOLDOVER_INJECT_DELAY="${HOLDOVER_INJECT_DELAY:-120}" # seconds after collection starts before the outage is injected
+HOLDOVER_WINDOW="${HOLDOVER_WINDOW:-90}" # seconds the outage lasts before being restored
+
+# "gm", "bc" and "bc-holdover" modes can capture an independent, external
+# measurement of each downstream port's time error and clock class: a
+# jumphost wired to the SUT's downstream ports runs its own ptp4l in
+# free-running monitor mode (so it observes offset without disciplining its
+# own clock) on each one, and polls PMC against one of them for the
+# relayed/self-declared clockClass. This can't be verified from inside the
+# SUT itself, so it requires a separate host reachable over SSH. All
+# configuration comes via environment variables (not flags) so this can be
+# driven from a container. In "gm"/"bc" mode, leaving JUMPHOST_IP unset skips
+# this capture and its tests entirely; "bc-holdover" mode requires it, since
+# its tests have no other data source.
+JUMPHOST_IP="${JUMPHOST_IP:-}"
+JUMPHOST_SSH_USER="${JUMPHOST_SSH_USER:-root}"
+JUMPHOST_SSH_KEY="${JUMPHOST_SSH_KEY:-}" # optional path to an SSH identity file
+# Comma-separated sut-interface=jumphost-interface pairs: which jumphost
+# port is wired to which SUT downstream port. Default matches the current lab
+# wiring, but differs by TEST_MODE (see below, after -m is parsed): eno1np1
+# is a 4th downstream monitor port in "gm" mode, but must stay free in
+# "bc"/"bc-holdover" mode to run the jumphost's own ptp4l-gm.service instead.
+JUMPHOST_PORT_MAP="${JUMPHOST_PORT_MAP:-}"
+# PTP domain number the monitor ptp4l instances must match to parse the
+# SUT's downstream PTP traffic (HardwareConfig/PtpConfig ptp4lConf domainNumber).
+JUMPHOST_PTP_DOMAIN="${JUMPHOST_PTP_DOMAIN:-24}"
 
 # The analysis code (postprocess/testdrive) requires Python >= 3.7 and the
 # numpy/scipy/matplotlib/pandas packages. Prefer the repo's virtualenv
@@ -74,15 +123,55 @@ Arguments:
 Options:
     -d: how many seconds to run data collection
     -n: nodeName that we need to run the tests on (Required for MNO use case)
-    -m: test mode - "gm" (T-GM only), "bc" (boundary clock only) (default: gm)
+    -m: test mode - "gm" (T-GM only), "bc" (boundary clock only),
+        "gm-holdover" (T-GM holdover tests only),
+        "bc-holdover" (T-BC holdover tests only) (default: gm)
 
 If kubeconfig is not supplied then data collection is skipped:
 a pre-existing dataset must be available in $DATADIR
+
+"gm-holdover" mode induces a GNSS outage during collection (via ubxtool) and
+only runs the T-GM holdover test suite: it cannot be combined with the
+regular T-GM KPI tests, which assume an uninterrupted locked window.
+"bc-holdover" mode similarly induces an upstream PTP outage (stopping the
+jumphost's GM) and only runs the T-BC holdover test suite - a T-BC's
+reference is a PTP master, not GNSS, so it requires JUMPHOST_IP (below).
+holdover-clock-class and holdover-time-error need HOLDOVER_WINDOW set long
+enough to cover the SUT's configured holdover timeout - see HOLDOVER_WINDOW
+below.
+
+"gm" and "bc" modes can optionally, and "bc-holdover" mode always, capture an
+independent, external measurement of each downstream port's time error (and,
+in "bc"/"bc-holdover", clock class) via a jumphost wired to those ports (see
+README.md). This is configured entirely via environment variables, not
+flags, so it can be driven from a container:
+    JUMPHOST_IP         jumphost address; unset (default) skips this capture
+                        in "gm"/"bc" mode, required in "bc-holdover" mode
+    JUMPHOST_SSH_USER   SSH user (default: root)
+    JUMPHOST_SSH_KEY    path to an SSH identity file (default: none)
+    JUMPHOST_PORT_MAP   sut-iface=jumphost-iface pairs, comma-separated
+                        (default in "gm" mode: eno8803np1=eno2np1,enp108s0f1np1=eno2np3,enp110s0f2np2=eno2np2,eno8703np0=eno1np1 -
+                        default in "bc"/"bc-holdover" mode: same minus eno8703np0=eno1np1,
+                        since eno1np1 must stay free for the jumphost's own ptp4l-gm.service there)
+    JUMPHOST_PTP_DOMAIN PTP domainNumber to match the SUT's (default: 24)
+
+In "bc" mode, downstream-master-port-filtered-time-error needs to know the
+T-BC's declared G.8273.2 compliance class (the Table 7-2 max|TEL| limit it
+checks applies only to Class D, not Class C). This is read from the applied
+PtpConfig's ptpSettings.complianceClass, where a cluster is reachable:
+    CAMPAIGN_COMPLIANCE_CLASS  declared compliance class ("C" or "D"),
+                        used only as a fallback when no PtpConfig
+                        complianceClass can be read (e.g. no cluster
+                        present); unset means undeclared
 
 Example usage:
     $(basename "$0") ~/kubeconfig                    # Run T-GM tests (default)
     $(basename "$0") -m gm ~/kubeconfig              # Run T-GM tests only
     $(basename "$0") -m bc ~/kubeconfig              # Run boundary clock tests only
+    $(basename "$0") -m gm-holdover ~/kubeconfig     # Run T-GM holdover tests only
+    JUMPHOST_IP=<ip> $(basename "$0") -m gm ~/kubeconfig  # T-GM tests, with downstream capture
+    JUMPHOST_IP=<ip> $(basename "$0") -m bc ~/kubeconfig  # Boundary clock tests, with downstream capture
+    JUMPHOST_IP=<ip> $(basename "$0") -m bc-holdover ~/kubeconfig  # T-BC holdover tests
 EOF
 }
 
@@ -100,10 +189,74 @@ done
 
 # Validate test mode
 case "$TEST_MODE" in
-    "gm"|"bc") ;;
-    *) echo "Error: Invalid test mode '$TEST_MODE'. Must be 'gm' or 'bc'." >&2 && usage >&2 && exit 1 ;;
+    "gm"|"bc"|"gm-holdover"|"bc-holdover") ;;
+    *) echo "Error: Invalid test mode '$TEST_MODE'. Must be 'gm', 'bc', 'gm-holdover', or 'bc-holdover'." >&2 && usage >&2 && exit 1 ;;
 esac
 shift $((OPTIND - 1))
+
+# Now that -m has been parsed, fill in JUMPHOST_PORT_MAP's mode-dependent
+# default (see where it's initialized, above) if the caller didn't override it.
+if [ -z "$JUMPHOST_PORT_MAP" ]; then
+    if [ "$TEST_MODE" = "gm" ] || [ "$TEST_MODE" = "gm-holdover" ]; then
+        JUMPHOST_PORT_MAP="eno8803np1=eno2np1,enp108s0f1np1=eno2np3,enp110s0f2np2=eno2np2,eno8703np0=eno1np1"
+    else
+        JUMPHOST_PORT_MAP="eno8803np1=eno2np1,enp108s0f1np1=eno2np3,enp110s0f2np2=eno2np2"
+    fi
+fi
+
+# The Go collector only knows "gm"/"bc" clock types; "gm-holdover" collects
+# exactly as "gm" does and "bc-holdover" exactly as "bc" does, they just also
+# inject a fault part way through.
+COLLECT_CLOCK_TYPE="$TEST_MODE"
+if [ "$TEST_MODE" = "gm-holdover" ]; then
+    COLLECT_CLOCK_TYPE="gm"
+elif [ "$TEST_MODE" = "bc-holdover" ]; then
+    COLLECT_CLOCK_TYPE="bc"
+fi
+
+# Used to bound gm-holdover/bc-holdover's fault-injection timing and, in
+# "bc"/"bc-holdover" mode, how long the jumphost's downstream-capture ptp4l
+# instances run for.
+DURATION_SECONDS=$(echo "$DURATION" | sed -E 's/([0-9]+)s/\1/; s/([0-9]+)m/\1*60/; s/([0-9]+)d/\1*86400/' | bc 2>/dev/null)
+
+if [ "$TEST_MODE" = "gm-holdover" ] || [ "$TEST_MODE" = "bc-holdover" ]; then
+    HOLDOVER_MARGIN=60
+    if [ -n "$DURATION_SECONDS" ] && [ "$DURATION_SECONDS" -lt $((HOLDOVER_INJECT_DELAY + HOLDOVER_WINDOW + HOLDOVER_MARGIN)) ]; then
+        echo "Error: DURATION ($DURATION) is too short for $TEST_MODE mode:" >&2
+        echo "  needs at least $((HOLDOVER_INJECT_DELAY + HOLDOVER_WINDOW + HOLDOVER_MARGIN))s" \
+             "(HOLDOVER_INJECT_DELAY=${HOLDOVER_INJECT_DELAY}s + HOLDOVER_WINDOW=${HOLDOVER_WINDOW}s + ${HOLDOVER_MARGIN}s margin)" >&2
+        exit 1
+    fi
+fi
+
+if [ "$TEST_MODE" = "bc-holdover" ] && [ -z "$JUMPHOST_IP" ]; then
+    echo "Error: bc-holdover mode requires JUMPHOST_IP (its tests have no other data source)" >&2
+    exit 1
+fi
+
+# Parse JUMPHOST_PORT_MAP ("sut-iface=jumphost-iface,...") into an
+# associative array, keyed by SUT interface name. Also remember the first
+# pair's SUT interface (in the order given, since associative array
+# iteration order is unspecified) as the one port whose monitor instance is
+# also polled via PMC for clockClass - the BC's clockClass is a single
+# per-node value relayed/self-declared identically on every downstream port,
+# so there is no need to poll all of them.
+declare -A JUMPHOST_PORT_MAP_ARR=()
+JUMPHOST_PRIMARY_SUT_IFACE="${JUMPHOST_PORT_MAP%%,*}"
+JUMPHOST_PRIMARY_SUT_IFACE="${JUMPHOST_PRIMARY_SUT_IFACE%%=*}"
+if [ -n "$JUMPHOST_IP" ]; then
+    IFS=',' read -ra _jumphost_pairs <<< "$JUMPHOST_PORT_MAP"
+    for _pair in "${_jumphost_pairs[@]}"; do
+        _sut_iface="${_pair%%=*}"
+        _jumphost_iface="${_pair#*=}"
+        if [ -z "$_sut_iface" ] || [ -z "$_jumphost_iface" ] || [ "$_sut_iface" = "$_pair" ]; then
+            echo "Error: invalid JUMPHOST_PORT_MAP entry '$_pair' (expected sut-iface=jumphost-iface)" >&2
+            exit 1
+        fi
+        JUMPHOST_PORT_MAP_ARR["$_sut_iface"]="$_jumphost_iface"
+    done
+    unset _jumphost_pairs _pair _sut_iface _jumphost_iface
+fi
 
 LOCAL_KUBECONFIG="$1"
 
@@ -115,7 +268,16 @@ echo "Test mode: $TEST_MODE"
 case "$TEST_MODE" in
     "gm") echo "  Running T-GM tests only (G.8272)" ;;
     "bc") echo "  Running boundary clock tests only (G.8273.2)" ;;
+    "gm-holdover") echo "  Running T-GM holdover tests only" ;;
+    "bc-holdover") echo "  Running T-BC holdover tests only" ;;
 esac
+
+if [ -n "$JUMPHOST_IP" ] && [ "$TEST_MODE" != "gm" ] && [ "$TEST_MODE" != "gm-holdover" ] && [ "$TEST_MODE" != "bc" ] && [ "$TEST_MODE" != "bc-holdover" ]; then
+    echo "Note: JUMPHOST_IP is set but has no effect outside -m gm/gm-holdover/bc/bc-holdover; ignoring it" >&2
+    JUMPHOST_IP=""
+elif [ -n "$JUMPHOST_IP" ]; then
+    echo "  Downstream capture via jumphost $JUMPHOST_IP enabled"
+fi
 
 detect_configured_cards() {
     pushd "$COLLECTORPATH" >/dev/null 2>&1
@@ -123,7 +285,7 @@ detect_configured_cards() {
     # Save all output, separate JSON from log lines
     local tmpout="${DEVJSON}.tmp"
     local tmplog="${DEVJSON}.log"
-    go run main.go detect --nodeName="$NODE_NAME" --kubeconfig="$LOCAL_KUBECONFIG" --use-analyser-format --clock-type="$TEST_MODE" > "$tmpout" 2>&1
+    go run main.go detect --nodeName="$NODE_NAME" --kubeconfig="$LOCAL_KUBECONFIG" --use-analyser-format --clock-type="$COLLECT_CLOCK_TYPE" > "$tmpout" 2>&1
     local detect_status=$?
 
     # Separate log lines (starting with 'time=') from JSON output
@@ -192,6 +354,8 @@ BASEURL_SPECS=https://github.com/openshift-kni/vse-sync-tests/blob/$SYNCTESTCOMM
 case "$TEST_MODE" in
     "gm") MODE_SUFFIX="_TGM" ;;
     "bc") MODE_SUFFIX="_TBC_TSC" ;;
+    "gm-holdover") MODE_SUFFIX="_TGM_Holdover" ;;
+    "bc-holdover") MODE_SUFFIX="_TBC_Holdover" ;;
 esac
 
 FINALREPORTPATH=${OUTPUTDIR}"/test_report"${MODE_SUFFIX}"_"${CLUSTER_UNDER_TEST}"_"$(date -u +'%Y%m%dT%H%M%SZ')"_"$(echo "$SYNCTESTCOMMIT" | head -c 8)".pdf"
@@ -244,7 +408,7 @@ verify_env(){
         exit 1
     fi
     LOCAL_INTERFACE_NAME=$(jq -r '.[] | select(.primary == true).name' $DEVJSON)
-    go run main.go env verify --interface="$LOCAL_INTERFACE_NAME" --nodeName="$NODE_NAME" --kubeconfig="$LOCAL_KUBECONFIG" --use-analyser-format --clock-type="$TEST_MODE" > $ENVJSONRAW 2>&1
+    go run main.go env verify --interface="$LOCAL_INTERFACE_NAME" --nodeName="$NODE_NAME" --kubeconfig="$LOCAL_KUBECONFIG" --use-analyser-format --clock-type="$COLLECT_CLOCK_TYPE" > $ENVJSONRAW 2>&1
 
     local verify_status=$?
     if [ $verify_status -gt 0 ]; then
@@ -263,6 +427,329 @@ run_collector(){
     return $!
 }
 
+# NODE_NAME is only required (and validated) for MNO clusters; on a
+# single-node cluster it's legitimately empty, and an empty
+# --field-selector="spec.nodeName=" matches no pod at all. Omit the
+# selector entirely when NODE_NAME isn't set, rather than passing it empty.
+find_linuxptp_daemon_pod(){
+    declare -a selector=()
+    if [ -n "$NODE_NAME" ]; then
+        selector=(--field-selector="spec.nodeName=$NODE_NAME")
+    fi
+    oc --kubeconfig="$LOCAL_KUBECONFIG" get pods -n "$NAMESPACE" "${selector[@]}" \
+        -o jsonpath='{.items[*].metadata.name}' | tr ' ' '\n' | grep '^linuxptp-daemon-' | head -1
+}
+
+inject_gnss_fault(){
+    local pod
+    pod=$(find_linuxptp_daemon_pod)
+    if [ -z "$pod" ]; then
+        echo "Error: could not find a linuxptp-daemon pod on node $NODE_NAME for GNSS fault injection" >&2
+        return 1
+    fi
+
+    echo "GNSS fault injection: will disable GNSS on $pod in ${HOLDOVER_INJECT_DELAY}s, for ${HOLDOVER_WINDOW}s"
+    sleep "$HOLDOVER_INJECT_DELAY"
+
+    local loss_ts
+    loss_ts=$(date +%s.%N)
+    oc --kubeconfig="$LOCAL_KUBECONFIG" exec -n "$NAMESPACE" "$pod" -c linuxptp-daemon-container -- \
+        ubxtool -P 29.20 -w 1 -v 3 -z CFG-NAVSPG-INFIL_NCNOTHRS,50,1 >/dev/null
+    printf '{"gnss_loss_timestamp": %s}\n' "$loss_ts" > "$GNSS_FAULT_EVENT_FILE"
+    echo "GNSS disabled at $loss_ts"
+
+    sleep "$HOLDOVER_WINDOW"
+    oc --kubeconfig="$LOCAL_KUBECONFIG" exec -n "$NAMESPACE" "$pod" -c linuxptp-daemon-container -- \
+        ubxtool -P 29.20 -w 1 -v 3 -z CFG-NAVSPG-INFIL_NCNOTHRS,0,1 >/dev/null
+    echo "GNSS restored"
+}
+
+# In "bc" mode, the DPLL-to-PHC tests need to know which interfaces the
+# boundary clock's ts2phc instance is actually reporting time error for.
+# Unlike "gm" mode, these don't correspond to dev.json's externally-facing
+# "cards": ts2phc's [section] headers name the PHC-bearing interfaces it
+# steers, which are distinct from the ports a boundary clock exposes
+# upstream/downstream. So this is read directly from the live ts2phc
+# config(s) on the node, during collection while the pod is known to exist.
+detect_bc_dpll_interfaces(){
+    local pod
+    pod=$(find_linuxptp_daemon_pod)
+    if [ -z "$pod" ]; then
+        echo "Error: could not find a linuxptp-daemon pod on node $NODE_NAME for ts2phc interface detection" >&2
+        return 1
+    fi
+
+    local sections
+    sections=$(oc --kubeconfig="$LOCAL_KUBECONFIG" exec -n "$NAMESPACE" "$pod" -c linuxptp-daemon-container -- \
+        sh -c 'cat /var/run/ts2phc.*.config 2>/dev/null' \
+        | grep -oE '^\[[^]]+\]' | tr -d '[]' | grep -vE '^(global|nmea)$' | sort -u)
+    if [ -z "$sections" ]; then
+        echo "Error: could not detect any ts2phc-monitored interfaces for BC DPLL-to-PHC tests" >&2
+        return 1
+    fi
+
+    echo "$sections" | jq -R . | jq -s . > "$BC_DPLL_INTERFACES_FILE"
+    echo "Detected BC DPLL-to-PHC interfaces: $(echo "$sections" | tr '\n' ' ')"
+}
+
+# Captures the cloud-event-proxy sidecar's log for the state-change-event-
+# latency test. This has no natural end (unlike the main collector or
+# inject_gnss_fault, which both run for a bounded time), so it is bounded by
+# `timeout` instead and killed once collection's DURATION_SECONDS elapses -
+# that SIGTERM-induced non-zero exit is expected, not an error.
+capture_cloud_event_proxy_log(){
+    local pod
+    pod=$(find_linuxptp_daemon_pod)
+    if [ -z "$pod" ]; then
+        echo "Error: could not find a linuxptp-daemon pod on node $NODE_NAME for cloud-event-proxy log capture" >&2
+        return 1
+    fi
+    # `--since=0s` is documented as meaning "defaults to all logs" (confirmed
+    # live: it returns the full container log history since pod start, not
+    # just what's produced from here on), so state-change-event-latency would
+    # silently analyse events from unrelated earlier runs too. `--since-time`
+    # with the current time bounds it to this capture's own window instead.
+    local since_time
+    since_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    timeout "${DURATION_SECONDS}s" \
+        oc --kubeconfig="$LOCAL_KUBECONFIG" logs -f -n "$NAMESPACE" "$pod" -c cloud-event-proxy --since-time="$since_time" \
+        > "$CLOUD_EVENT_PROXY_LOGFILE" 2>/dev/null || true
+}
+
+# ssh/scp wrapper for the jumphost: non-interactive, with its own known_hosts
+# file (so a fresh container isn't blocked by an unpopulated ~/.ssh) and an
+# optional identity file.
+declare -a JUMPHOST_SSH_OPTS=(
+    -o BatchMode=yes
+    -o ConnectTimeout=10
+    -o StrictHostKeyChecking=accept-new
+    -o UserKnownHostsFile="$JUMPHOST_KNOWN_HOSTS"
+)
+if [ -n "$JUMPHOST_SSH_KEY" ]; then
+    JUMPHOST_SSH_OPTS+=(-i "$JUMPHOST_SSH_KEY")
+fi
+
+jumphost_ssh(){
+    ssh "${JUMPHOST_SSH_OPTS[@]}" "${JUMPHOST_SSH_USER}@${JUMPHOST_IP}" "$@"
+}
+
+verify_jumphost(){
+    if ! jumphost_ssh true 2>/dev/null; then
+        echo "Error: could not reach $JUMPHOST_SSH_USER@$JUMPHOST_IP over SSH" \
+             "(check JUMPHOST_IP/JUMPHOST_SSH_USER/JUMPHOST_SSH_KEY)" >&2
+        exit 1
+    fi
+    for sut_iface in "${!JUMPHOST_PORT_MAP_ARR[@]}"; do
+        local jumphost_iface="${JUMPHOST_PORT_MAP_ARR[$sut_iface]}"
+        if ! jumphost_ssh "ip link show '$jumphost_iface'" >/dev/null 2>&1; then
+            echo "Error: jumphost has no interface '$jumphost_iface'" \
+                 "(mapped from SUT interface '$sut_iface' via JUMPHOST_PORT_MAP)" >&2
+            exit 1
+        fi
+    done
+}
+
+# "bc-holdover" mode's fault injection: a T-BC's reference is the jumphost's
+# GM, not GNSS, so holdover is induced by stopping ptp4l-gm.service on the
+# jumphost instead of disabling a GNSS receiver (see inject_gnss_fault).
+# Runs as a backgrounded subshell (see collect_data), so - as with
+# capture_downstream_time_error - errexit is disabled for its duration and
+# each step is tolerated individually, rather than letting a transient SSH
+# hiccup kill the whole run via `wait`.
+inject_jumphost_ptp_fault(){
+    set +e
+    echo "Jumphost PTP fault injection: will stop ptp4l-gm.service in ${HOLDOVER_INJECT_DELAY}s, for ${HOLDOVER_WINDOW}s"
+    sleep "$HOLDOVER_INJECT_DELAY"
+
+    local loss_ts
+    loss_ts=$(date +%s.%N)
+    if ! jumphost_ssh "systemctl stop ptp4l-gm.service"; then
+        echo "Warning: failed to stop ptp4l-gm.service on jumphost; bc-holdover tests will have no fault event" >&2
+        return 0
+    fi
+    printf '{"jumphost_ptp_loss_timestamp": %s}\n' "$loss_ts" > "$JUMPHOST_PTP_FAULT_EVENT_FILE"
+    echo "Jumphost GM stopped at $loss_ts"
+
+    sleep "$HOLDOVER_WINDOW"
+    jumphost_ssh "systemctl start ptp4l-gm.service" \
+        || echo "Warning: failed to restart ptp4l-gm.service on jumphost" >&2
+    echo "Jumphost GM restarted"
+    return 0
+}
+
+# Captures an independent, external measurement of each SUT downstream
+# port's time error: for each port in JUMPHOST_PORT_MAP, runs ptp4l on the
+# jumphost's wired interface in free-running monitor mode (so it observes
+# offset without disciplining its own clock - this is what lets it see the
+# SUT's actual time error, which can't be verified from inside the SUT
+# itself). Bounded by `timeout`, same reasoning as
+# capture_cloud_event_proxy_log: there's no natural end, so a non-zero exit
+# from the SIGTERM is expected, not an error.
+#
+# In "bc-holdover" mode, the port designated JUMPHOST_PRIMARY_SUT_IFACE is
+# also polled via PMC GET PARENT_DATA_SET for the relayed/self-declared
+# clockClass (its own GRANDMASTER_SETTINGS_NP would reflect local-GM
+# settings, not what the BC is actually relaying downstream - see
+# T-BC-Holdover/holdover-clock-class). Each monitor instance gets its own
+# uds_address so the 3 concurrent instances' PMC sockets don't collide.
+#
+# This runs as a backgrounded subshell (see collect_data), which inherits
+# the script's `set -e`. A transient hiccup on any one of several
+# sequential SSH calls must not be allowed to kill that subshell outright -
+# its exit status would otherwise propagate through `wait` and abort the
+# whole run, even though the main collection succeeded. So errexit is
+# disabled for the duration of this function and each port's setup is
+# tolerated individually: a failure skips that port (with a warning)
+# instead of the whole capture.
+capture_downstream_time_error(){
+    set +e
+    declare -a pids=()
+
+    # Capture the jumphost's wall-clock-to-monotonic offset once per run: its
+    # free-running ptp4l monitor logs timestamps as CLOCK_MONOTONIC (seconds
+    # since boot), not wall-clock time, but tests that cross-reference this
+    # data against the SUT's own absolute-timestamped PMC clockClass series
+    # (e.g. holdover-in-spec-offset-external) need both streams on the same
+    # timeline. One offset is enough for the whole jumphost: CLOCK_MONOTONIC
+    # is shared system-wide, not per-process.
+    local wall_and_uptime jumphost_wall jumphost_uptime epoch_offset
+    wall_and_uptime=$(jumphost_ssh "date +%s.%N; cut -d' ' -f1 /proc/uptime")
+    jumphost_wall=$(sed -n '1p' <<< "$wall_and_uptime")
+    jumphost_uptime=$(sed -n '2p' <<< "$wall_and_uptime")
+    if [ -n "$jumphost_wall" ] && [ -n "$jumphost_uptime" ]; then
+        epoch_offset=$($PYTHON3 -c "print($jumphost_wall - $jumphost_uptime)")
+        printf '{"epoch_offset": %s}\n' "$epoch_offset" > "$JUMPHOST_CLOCK_OFFSET_FILE"
+    else
+        echo "Warning: failed to determine jumphost clock offset; holdover tests needing jumphost/SUT timestamp alignment will have no data" >&2
+    fi
+
+    if [ "$TEST_MODE" = "bc" ]; then
+        # downstream-master-port-filtered-time-error's verdict depends on the
+        # T-BC's declared G.8273.2 compliance class: read it from the applied
+        # PtpConfig's ptpSettings.complianceClass (there is no dedicated CRD
+        # field for this; ptpSettings is the existing free-form escape hatch
+        # already used for similar per-profile metadata, e.g. clockType).
+        # CAMPAIGN_COMPLIANCE_CLASS is a fallback for when no cluster is
+        # reachable, or no PtpConfig declares a class. Neither source being
+        # present just means the test reports the run as inconclusive - it
+        # never assumes a class.
+        local compliance_class=""
+        if [ -n "$LOCAL_KUBECONFIG" ]; then
+            compliance_class=$(oc --kubeconfig="$LOCAL_KUBECONFIG" get ptpconfig -n "$NAMESPACE" -o json 2>/dev/null \
+                | jq -r '[.items[].spec.profile[]?.ptpSettings.complianceClass? // empty] | map(select(. != "")) | first // empty')
+        fi
+        if [ -z "$compliance_class" ] && [ -n "$CAMPAIGN_COMPLIANCE_CLASS" ]; then
+            compliance_class="$CAMPAIGN_COMPLIANCE_CLASS"
+        fi
+        if [ -n "$compliance_class" ]; then
+            printf '{"compliance_class": "%s"}\n' "$compliance_class" > "$PTP_COMPLIANCE_CLASS_FILE"
+        else
+            echo "Warning: no T-BC compliance class declared (PtpConfig or CAMPAIGN_COMPLIANCE_CLASS); downstream-master-port-filtered-time-error will be inconclusive" >&2
+            printf '{"compliance_class": null}\n' > "$PTP_COMPLIANCE_CLASS_FILE"
+        fi
+    fi
+
+    if [ "$TEST_MODE" = "bc-holdover" ]; then
+        # Output is one JSON array per line - vse_sync_pp.parsers.pmc.ClockClassParser's
+        # canonical representation (what vse_sync_pp.demux would otherwise produce from
+        # collected.log) - rather than the raw CSV ClockClassParser.parse_line() expects,
+        # since this capture has no collected.log/demux step of its own.
+        jumphost_ssh "cat > /tmp/vse-sync-pmc-poll.sh" <<-'EOF'
+			#!/bin/bash
+			uds="$1"
+			domain="$2"
+			while true; do
+			    ts=$(date +%s.%N)
+			    out=$(pmc -u -b 0 -d "$domain" -s "$uds" "GET PARENT_DATA_SET" 2>/dev/null)
+			    cc=$(awk '/gm\.ClockClass/{print $2}' <<< "$out")
+			    ca=$(awk '/gm\.ClockAccuracy/{print $2}' <<< "$out")
+			    osl=$(awk '/gm\.OffsetScaledLogVariance/{print $2}' <<< "$out")
+			    if [ -n "$cc" ]; then
+			        echo "[\"$ts\", $cc, \"$ca\", \"$osl\"]"
+			    fi
+			    sleep 1
+			done
+			EOF
+        if [ $? -ne 0 ]; then
+            echo "Warning: failed to write PMC polling script to jumphost; bc-holdover clock-class tests will have no data" >&2
+        fi
+    fi
+
+    for sut_iface in "${!JUMPHOST_PORT_MAP_ARR[@]}"; do
+        local jumphost_iface="${JUMPHOST_PORT_MAP_ARR[$sut_iface]}"
+        local logfile="$DATADIR/jumphost-ptp4l-${sut_iface}.log"
+        local remote_cfg="/tmp/vse-sync-ptp4l-monitor-${jumphost_iface}.cfg"
+        local remote_uds="/var/run/vse-sync-ptp4l-monitor-${jumphost_iface}.sock"
+
+        jumphost_ssh "cat > '$remote_cfg'" <<-EOF
+			[global]
+			domainNumber ${JUMPHOST_PTP_DOMAIN}
+			network_transport L2
+			delay_mechanism E2E
+			transportSpecific 0x0
+			dataset_comparison G.8275.x
+			free_running 1
+			uds_address ${remote_uds}
+			EOF
+        if [ $? -ne 0 ]; then
+            echo "Warning: failed to write monitor config to jumphost for $sut_iface; skipping downstream capture for this port" >&2
+            continue
+        fi
+
+        # Clean up any monitor instance (and its uds socket) left over from a
+        # previous aborted run.
+        jumphost_ssh "pkill -f 'ptp4l .*$remote_cfg' || true; rm -f '$remote_uds'" >/dev/null 2>&1
+
+        echo "Starting downstream capture for $sut_iface on jumphost interface $jumphost_iface"
+        jumphost_ssh "timeout ${DURATION_SECONDS}s ptp4l -f '$remote_cfg' -i '$jumphost_iface' -m --free_running=1 --freq_est_interval=-4 --summary_interval=-4" \
+            < /dev/null > "$logfile" 2>/dev/null &
+        pids+=($!)
+
+        # Announce message rate (see downstream-announce-message-rate): a
+        # free-running ptp4l monitor doesn't log a line per received
+        # Announce message the way it does for Sync (Announce drives BMCA,
+        # not the servo's periodic summary), so capture it directly off the
+        # wire instead. The BPF filter matches PTP messageType 0x0B
+        # (Announce) in the first byte of the PTP header (at Ethernet
+        # offset 14), which is exact here since transportSpecific is 0x0
+        # (set above) and so doesn't share that byte with the messageType
+        # nibble.
+        if [ "$TEST_MODE" = "gm" ]; then
+            local announce_logfile="$DATADIR/jumphost-announce-${sut_iface}.log"
+            echo "Starting Announce capture for $sut_iface on jumphost interface $jumphost_iface"
+            jumphost_ssh "timeout ${DURATION_SECONDS}s tcpdump -i '$jumphost_iface' -nn -tt -q 'ether proto 0x88f7 and (ether[14] & 0x0f) = 0x0b'" \
+                < /dev/null > "$announce_logfile" 2>/dev/null &
+            pids+=($!)
+
+            # Delay_Req/Delay_Resp response presence (see
+            # downstream-delay-request-response): captured the same way as
+            # Announce, filtering on messageType 0x01 (Delay_Req) and 0x09
+            # (Delay_Resp) respectively, since the jumphost is itself the
+            # sole requester on this link.
+            local delay_req_logfile="$DATADIR/jumphost-delay-req-${sut_iface}.log"
+            local delay_resp_logfile="$DATADIR/jumphost-delay-resp-${sut_iface}.log"
+            echo "Starting Delay_Req/Delay_Resp capture for $sut_iface on jumphost interface $jumphost_iface"
+            jumphost_ssh "timeout ${DURATION_SECONDS}s tcpdump -i '$jumphost_iface' -nn -tt -q 'ether proto 0x88f7 and (ether[14] & 0x0f) = 0x01'" \
+                < /dev/null > "$delay_req_logfile" 2>/dev/null &
+            pids+=($!)
+            jumphost_ssh "timeout ${DURATION_SECONDS}s tcpdump -i '$jumphost_iface' -nn -tt -q 'ether proto 0x88f7 and (ether[14] & 0x0f) = 0x09'" \
+                < /dev/null > "$delay_resp_logfile" 2>/dev/null &
+            pids+=($!)
+        fi
+
+        if [ "$TEST_MODE" = "bc-holdover" ] && [ "$sut_iface" = "$JUMPHOST_PRIMARY_SUT_IFACE" ]; then
+            echo "Starting clock-class capture for $sut_iface on jumphost interface $jumphost_iface"
+            jumphost_ssh "timeout ${DURATION_SECONDS}s bash /tmp/vse-sync-pmc-poll.sh '$remote_uds' '$JUMPHOST_PTP_DOMAIN'" \
+                < /dev/null > "$JUMPHOST_CLOCK_CLASS_LOGFILE" 2>/dev/null &
+            pids+=($!)
+        fi
+    done
+    if [ "${#pids[@]}" -gt 0 ]; then
+        wait "${pids[@]}"
+    fi
+    return 0
+}
+
 collect_data(){
     pushd "$COLLECTORPATH" >/dev/null 2>&1
 
@@ -276,7 +763,7 @@ collect_data(){
     # The SyncRate collector is opt-in and only meaningful on a T-GM, which
     # is the only mode with active master ports to verify.
     COLLECTORS=all
-    if [ "$TEST_MODE" = "gm" ]; then
+    if [ "$TEST_MODE" = "gm" ] || [ "$TEST_MODE" = "gm-holdover" ]; then
         COLLECTORS=all,SyncRate
     fi
 
@@ -285,13 +772,45 @@ collect_data(){
         if [ $(echo $row |  jq -r .primary) = true ]; then
             LOCAL_INTERFACE_NAME=$(echo $row |  jq -r .name)
             echo "Starting main collector for ${LOCAL_INTERFACE_NAME}"
-            go run main.go collect --interface="$LOCAL_INTERFACE_NAME" --nodeName="$NODE_NAME" --kubeconfig="$LOCAL_KUBECONFIG" --logs-output="$PTP_DAEMON_LOGFILE" --output="$COLLECTED_DATA_FILE" --use-analyser-format --duration=$DURATION --clock-type="$TEST_MODE" --collector="$COLLECTORS" &
+            go run main.go collect --interface="$LOCAL_INTERFACE_NAME" --nodeName="$NODE_NAME" --kubeconfig="$LOCAL_KUBECONFIG" --logs-output="$PTP_DAEMON_LOGFILE" --output="$COLLECTED_DATA_FILE" --use-analyser-format --duration=$DURATION --clock-type="$COLLECT_CLOCK_TYPE" --collector="$COLLECTORS" &
             collectorPids+=($!)
         fi
     done
 
+    if [ "$TEST_MODE" = "bc" ]; then
+        detect_bc_dpll_interfaces
+    fi
+
+    local faultPid=""
+    local eventLogPid=""
+    local downstreamPid=""
+    if [ "$TEST_MODE" = "gm-holdover" ]; then
+        inject_gnss_fault &
+        faultPid=$!
+        capture_cloud_event_proxy_log &
+        eventLogPid=$!
+    elif [ "$TEST_MODE" = "bc-holdover" ]; then
+        inject_jumphost_ptp_fault &
+        faultPid=$!
+        capture_cloud_event_proxy_log &
+        eventLogPid=$!
+    fi
+    if [ -n "$JUMPHOST_IP" ]; then
+        capture_downstream_time_error &
+        downstreamPid=$!
+    fi
+
     echo "Waiting on collectors ${collectorPids[@]}"
     wait "${collectorPids[@]}"
+    if [ -n "$faultPid" ]; then
+        wait "$faultPid"
+    fi
+    if [ -n "$eventLogPid" ]; then
+        wait "$eventLogPid"
+    fi
+    if [ -n "$downstreamPid" ]; then
+        wait "$downstreamPid"
+    fi
 
     if [ ${DIFF_LOG} -eq 1 ]
     then
@@ -322,14 +841,11 @@ add_phc_tests() {
 EOF
     fi
 
-    # Add G.8273.2 PHC tests if mode is "bc"
-    if [ "$TEST_MODE" = "bc" ]; then
-        cat <<EOF >> $ARTEFACTDIR/testdrive_config.json
-["sync/G.8273.2/time-error-in-locked-mode/DPLL-to-PHC/Class-C/testimpl.py", "$PTP_DAEMON_LOGFILE", "$master_ptp_clock_dev", "$master_interface_name", $1]
-["sync/G.8273.2/TDEV-in-locked-mode/DPLL-to-PHC/Class-C/testimpl.py", "$PTP_DAEMON_LOGFILE", "$master_ptp_clock_dev", "$master_interface_name", $1]
-["sync/G.8273.2/MTIE-for-LPF-filtered-series/DPLL-to-PHC/Class-C/testimpl.py", "$PTP_DAEMON_LOGFILE", "$master_ptp_clock_dev", "$master_interface_name", $1]
-EOF
-    fi
+    # G.8273.2 DPLL-to-PHC tests for "bc" mode are added once (not per dev.json
+    # card) in analyse_data(), using interfaces discovered by
+    # detect_bc_dpll_interfaces(): dev.json's "cards" are the boundary clock's
+    # externally-facing ports, which don't correspond to the interfaces
+    # ts2phc actually reports time error for under "bc" mode.
 }
 
 
@@ -347,13 +863,25 @@ analyse_data() {
         PYTHONPATH=$PPPATH $PYTHON3 -m vse_sync_pp.demux $COLLECTED_DATA_FILE 'ptp4l/announce-rate' > $ANNOUNCE_RATE_DEMUXED_PATH
         PYTHONPATH=$PPPATH $PYTHON3 -m vse_sync_pp.demux $COLLECTED_DATA_FILE 'ptp4l/delay-req' > $DELAY_REQ_DEMUXED_PATH
         PYTHONPATH=$PPPATH $PYTHON3 -m vse_sync_pp.demux $COLLECTED_DATA_FILE 'ptp4l/delay-resp' > $DELAY_RESP_DEMUXED_PATH
-        PYTHONPATH=$PPPATH $PYTHON3 -m vse_sync_pp.demux $COLLECTED_DATA_FILE 'ptp4l/cpu-usage' > $PTP4L_CPU_DEMUXED_PATH
     fi
+
+    # ptp4l's CPU overhead is collected regardless of mode (the Ptp4lCPU
+    # collector just samples /proc/<pid>/stat for whichever ptp4l process is
+    # running), so this is demuxed unconditionally rather than gm-only like
+    # the GM-port-specific streams above.
+    PYTHONPATH=$PPPATH $PYTHON3 -m vse_sync_pp.demux $COLLECTED_DATA_FILE 'ptp4l/cpu-usage' > $PTP4L_CPU_DEMUXED_PATH
 
     # DPLL time error data is taken from the linuxptp-daemon's own DPLL
     # monitoring logs (the DPLL netlink collector is opt-in only).
     PYTHONPATH=$PPPATH $PYTHON3 -m vse_sync_pp.dplllog $PTP_DAEMON_LOGFILE --interface="$PRIMARY_INTERFACE_NAME" > $DPLL_DEMUXED_PATH
     PYTHONPATH=$PPPATH $PYTHON3 -m vse_sync_pp.demux $COLLECTED_DATA_FILE 'phc/gm-settings' > $PHC_DEMUXED_PATH
+
+    # cloud-event-proxy's log is only captured in "gm-holdover"/"bc-holdover"
+    # modes (see capture_cloud_event_proxy_log), since those are the only
+    # modes with state changes to produce events worth measuring.
+    if [ "$TEST_MODE" = "gm-holdover" ] || [ "$TEST_MODE" = "bc-holdover" ]; then
+        PYTHONPATH=$PPPATH $PYTHON3 -m vse_sync_pp.cloudeventlog "$CLOUD_EVENT_PROXY_LOGFILE" > $CLOUD_EVENT_DEMUXED_PATH
+    fi
 
     # Create test configuration based on selected mode
     cat <<EOF > $ARTEFACTDIR/testdrive_config.json
@@ -384,22 +912,138 @@ EOF
 ["sync/G.8275.1/announce-message-rate/testimpl.py", "$ANNOUNCE_RATE_DEMUXED_PATH"]
 ["sync/G.8275.1/delay-request-response/testimpl.py", "$DELAY_REQ_DEMUXED_PATH", "$DELAY_RESP_DEMUXED_PATH"]
 EOF
+
+        # Downstream capture tests (see capture_downstream_time_error()):
+        # only present when a jumphost was configured, one PRTC-A/PRTC-B pair
+        # (plus Sync/Announce message rate checks) per SUT downstream port
+        # it's wired to.
+        if [ -n "$JUMPHOST_IP" ]; then
+            for sut_iface in "${!JUMPHOST_PORT_MAP_ARR[@]}"; do
+                cat <<EOF >> $ARTEFACTDIR/testdrive_config.json
+["sync/T-GM-KPI/downstream-master-port-time-error/PRTC-A/testimpl.py", "$DATADIR/jumphost-ptp4l-${sut_iface}.log", {"name": "$sut_iface"}]
+["sync/T-GM-KPI/downstream-master-port-time-error/PRTC-B/testimpl.py", "$DATADIR/jumphost-ptp4l-${sut_iface}.log", {"name": "$sut_iface"}]
+["sync/T-GM-KPI/downstream-sync-message-rate/testimpl.py", "$DATADIR/jumphost-ptp4l-${sut_iface}.log", {"name": "$sut_iface"}]
+["sync/T-GM-KPI/downstream-announce-message-rate/testimpl.py", "$DATADIR/jumphost-announce-${sut_iface}.log", {"name": "$sut_iface"}]
+["sync/T-GM-KPI/downstream-delay-request-response/testimpl.py", "$DATADIR/jumphost-delay-req-${sut_iface}.log", "$DATADIR/jumphost-delay-resp-${sut_iface}.log", {"name": "$sut_iface"}]
+EOF
+            done
+        fi
+    fi
+
+    # Add the holdover tests if mode is "gm-holdover". These cannot be
+    # combined with the regular "gm" T-GM KPI tests above: they assume an
+    # uninterrupted locked window and would fail against data containing the
+    # deliberate GNSS outage this mode induces.
+    if [ "$TEST_MODE" = "gm-holdover" ]; then
+        cat <<EOF >> $ARTEFACTDIR/testdrive_config.json
+["sync/T-GM-Holdover/holdover-entry-time/testimpl.py", "$PHC_DEMUXED_PATH", "$GNSS_FAULT_EVENT_FILE"]
+["sync/T-GM-Holdover/holdover-clock-class/testimpl.py", "$PHC_DEMUXED_PATH", "$GNSS_FAULT_EVENT_FILE"]
+["sync/T-GM-Holdover/holdover-time-error/testimpl.py", "$DPLL_DEMUXED_PATH", "$GNSS_FAULT_EVENT_FILE"]
+["sync/T-GM-Holdover/holdover-performance-metrics/testimpl.py", "$DPLL_DEMUXED_PATH", "$GNSS_FAULT_EVENT_FILE"]
+["sync/T-GM-Holdover/holdover-in-spec-offset/testimpl.py", "$PHC_DEMUXED_PATH", "$DPLL_DEMUXED_PATH"]
+["sync/T-GM-Holdover/state-change-event-latency/testimpl.py", "$CLOUD_EVENT_DEMUXED_PATH"]
+EOF
+
+        # Externally-measured in-spec holdover offset and performance
+        # metrics (see capture_downstream_time_error()): only present when a
+        # jumphost was configured, one per SUT downstream port it's wired to.
+        if [ -n "$JUMPHOST_IP" ]; then
+            for sut_iface in "${!JUMPHOST_PORT_MAP_ARR[@]}"; do
+                cat <<EOF >> $ARTEFACTDIR/testdrive_config.json
+["sync/T-GM-Holdover/holdover-in-spec-offset-external/testimpl.py", "$PHC_DEMUXED_PATH", "$DATADIR/jumphost-ptp4l-${sut_iface}.log", "$JUMPHOST_CLOCK_OFFSET_FILE", {"name": "$sut_iface"}]
+["sync/T-GM-Holdover/holdover-performance-metrics-external/testimpl.py", "$PHC_DEMUXED_PATH", "$DATADIR/jumphost-ptp4l-${sut_iface}.log", "$JUMPHOST_CLOCK_OFFSET_FILE", "$GNSS_FAULT_EVENT_FILE", {"name": "$sut_iface"}]
+EOF
+            done
+        fi
+    fi
+
+    # Add the holdover tests if mode is "bc-holdover". These cannot be
+    # combined with the regular "bc" T-BC KPI tests above: they assume an
+    # uninterrupted locked window and would fail against data containing the
+    # deliberate upstream PTP outage this mode induces. Unlike T-GM holdover,
+    # entry-time/clock-class come from the jumphost's externally-captured
+    # clockClass stream, not the SUT's own phc/gm-settings (see
+    # capture_downstream_time_error) - a T-BC's own GRANDMASTER_SETTINGS_NP
+    # reflects local-GM settings, not what it is relaying downstream.
+    if [ "$TEST_MODE" = "bc-holdover" ]; then
+        cat <<EOF >> $ARTEFACTDIR/testdrive_config.json
+["sync/T-BC-Holdover/holdover-entry-time/testimpl.py", "$JUMPHOST_CLOCK_CLASS_LOGFILE", "$JUMPHOST_PTP_FAULT_EVENT_FILE"]
+["sync/T-BC-Holdover/holdover-clock-class/testimpl.py", "$JUMPHOST_CLOCK_CLASS_LOGFILE", "$JUMPHOST_PTP_FAULT_EVENT_FILE"]
+["sync/T-BC-Holdover/holdover-time-error/testimpl.py", "$DPLL_DEMUXED_PATH", "$JUMPHOST_PTP_FAULT_EVENT_FILE"]
+["sync/T-BC-Holdover/holdover-performance-metrics/testimpl.py", "$DPLL_DEMUXED_PATH", "$JUMPHOST_PTP_FAULT_EVENT_FILE"]
+["sync/T-BC-Holdover/holdover-performance-metrics-external/testimpl.py", "$JUMPHOST_CLOCK_CLASS_LOGFILE", "$DATADIR/jumphost-ptp4l-${JUMPHOST_PRIMARY_SUT_IFACE}.log", "$JUMPHOST_CLOCK_OFFSET_FILE", "$JUMPHOST_PTP_FAULT_EVENT_FILE"]
+["sync/T-BC-Holdover/holdover-model-conservatism/testimpl.py", "$DPLL_DEMUXED_PATH", "$DATADIR/jumphost-ptp4l-${JUMPHOST_PRIMARY_SUT_IFACE}.log", "$JUMPHOST_CLOCK_OFFSET_FILE", "$JUMPHOST_PTP_FAULT_EVENT_FILE"]
+["sync/T-BC-Holdover/holdover-mtie/testimpl.py", "$DATADIR/jumphost-ptp4l-${JUMPHOST_PRIMARY_SUT_IFACE}.log", "$JUMPHOST_CLOCK_OFFSET_FILE", "$JUMPHOST_PTP_FAULT_EVENT_FILE"]
+["sync/T-BC-Holdover/state-change-event-latency/testimpl.py", "$CLOUD_EVENT_DEMUXED_PATH"]
+["sync/T-BC-Holdover/cpu-overhead-ptp4l/testimpl.py", "$PTP4L_CPU_DEMUXED_PATH"]
+EOF
     fi
 
     # Add G.8273.2 tests if mode is "bc"
     if [ "$TEST_MODE" = "bc" ]; then
+        # DPLL-to-PHC tests need the interfaces ts2phc actually reports time
+        # error for (see detect_bc_dpll_interfaces()), not dev.json's cards.
+        BC_DPLL_INTERFACE_ARGS=""
+        if [ -f "$BC_DPLL_INTERFACES_FILE" ]; then
+            BC_DPLL_INTERFACE_ARGS=$(jq -r '.[] | ", \"" + . + "\""' "$BC_DPLL_INTERFACES_FILE" | tr -d '\n')
+        else
+            echo "Warning: $BC_DPLL_INTERFACES_FILE not found; DPLL-to-PHC bc tests will fail" >&2
+        fi
+
+        # noise-tolerance's downstream output time error is reported for
+        # context only (see testspec.adoc) - reuse the primary downstream
+        # capture when a jumphost is configured, otherwise the test still
+        # runs on the SUT's own daemon log alone.
+        NOISE_TOLERANCE_DOWNSTREAM_ARG=""
+        if [ -n "$JUMPHOST_IP" ]; then
+            NOISE_TOLERANCE_DOWNSTREAM_ARG=", \"$DATADIR/jumphost-ptp4l-${JUMPHOST_PRIMARY_SUT_IFACE}.log\""
+        fi
+
         cat <<EOF >> $ARTEFACTDIR/testdrive_config.json
 ["sync/G.8273.2/time-error-in-locked-mode/PHC-to-SYS/RAN/testimpl.py", "$PTP_DAEMON_LOGFILE"]
 ["sync/G.8273.2/time-error-in-locked-mode/1PPS-to-DPLL/Class-C/testimpl.py", "$DPLL_DEMUXED_PATH"]
-["sync/G.8273.2/time-error-in-locked-mode/DPLL-to-PHC/Class-C/testimpl.py", "$PTP_DAEMON_LOGFILE"]
+["sync/G.8273.2/time-error-in-locked-mode/DPLL-to-PHC/Class-C/testimpl.py", "$PTP_DAEMON_LOGFILE"$BC_DPLL_INTERFACE_ARGS]
 ["sync/G.8273.2/time-error-in-locked-mode/PTP4L-to-PHC/Class-C/testimpl.py", "$PTP_DAEMON_LOGFILE"]
 ["sync/G.8273.2/TDEV-in-locked-mode/1PPS-to-DPLL/Class-C/testimpl.py", "$DPLL_DEMUXED_PATH"]
+["sync/G.8273.2/TDEV-in-locked-mode/DPLL-to-PHC/Class-C/testimpl.py", "$PTP_DAEMON_LOGFILE"$BC_DPLL_INTERFACE_ARGS]
 ["sync/G.8273.2/TDEV-in-locked-mode/PTP4L-to-PHC/Class-C/testimpl.py", "$PTP_DAEMON_LOGFILE"]
 ["sync/G.8273.2/MTIE-for-LPF-filtered-series/1PPS-to-DPLL/Class-C/testimpl.py", "$DPLL_DEMUXED_PATH"]
-["sync/G.8273.2/MTIE-for-LPF-filtered-series/DPLL-to-PHC/Class-C/testimpl.py", "$PTP_DAEMON_LOGFILE"]
+["sync/G.8273.2/MTIE-for-LPF-filtered-series/DPLL-to-PHC/Class-C/testimpl.py", "$PTP_DAEMON_LOGFILE"$BC_DPLL_INTERFACE_ARGS]
 ["sync/G.8273.2/MTIE-for-LPF-filtered-series/PTP4L-to-PHC/Class-C/testimpl.py", "$PTP_DAEMON_LOGFILE"]
 ["sync/G.8273.2/phc/state-transitions/testimpl.py", "$PHC_DEMUXED_PATH"]
+["sync/T-BC-KPI/ptp4l-offset-to-grandmaster/testimpl.py", "$PTP_DAEMON_LOGFILE"]
+["sync/T-BC-KPI/cpu-overhead-ptp4l/testimpl.py", "$PTP4L_CPU_DEMUXED_PATH"]
+["sync/T-BC-KPI/noise-tolerance/testimpl.py", "$PTP_DAEMON_LOGFILE"$NOISE_TOLERANCE_DOWNSTREAM_ARG]
 EOF
+
+        # Downstream capture tests (see capture_downstream_time_error()):
+        # only present when a jumphost was configured, one per SUT
+        # downstream port it's wired to.
+        if [ -n "$JUMPHOST_IP" ]; then
+            for sut_iface in "${!JUMPHOST_PORT_MAP_ARR[@]}"; do
+                cat <<EOF >> $ARTEFACTDIR/testdrive_config.json
+["sync/T-BC-KPI/downstream-master-port-time-error/testimpl.py", "$DATADIR/jumphost-ptp4l-${sut_iface}.log", {"name": "$sut_iface"}]
+["sync/T-BC-KPI/downstream-master-port-filtered-time-error/testimpl.py", "$DATADIR/jumphost-ptp4l-${sut_iface}.log", "$PTP_COMPLIANCE_CLASS_FILE", {"name": "$sut_iface"}]
+["sync/T-BC-KPI/downstream-master-port-constant-time-error/testimpl.py", "$DATADIR/jumphost-ptp4l-${sut_iface}.log", {"name": "$sut_iface"}]
+["sync/T-BC-KPI/downstream-master-port-dynamic-time-error/testimpl.py", "$DATADIR/jumphost-ptp4l-${sut_iface}.log", {"name": "$sut_iface"}]
+["sync/T-BC-KPI/downstream-master-port-high-pass-dynamic-time-error/testimpl.py", "$DATADIR/jumphost-ptp4l-${sut_iface}.log", {"name": "$sut_iface"}]
+EOF
+            done
+
+            # Relative cTE and relative dTERL (cTER, dTERL - see
+            # downstream-master-port-relative-constant-time-error and
+            # downstream-master-port-relative-dynamic-time-error) each need
+            # every PTP port's capture at once, not one capture per port -
+            # registered once, outside the per-port loop above.
+            CTER_PORT_ARGS=""
+            for sut_iface in "${!JUMPHOST_PORT_MAP_ARR[@]}"; do
+                CTER_PORT_ARGS+=", \"${sut_iface}=$DATADIR/jumphost-ptp4l-${sut_iface}.log\""
+            done
+            cat <<EOF >> $ARTEFACTDIR/testdrive_config.json
+["sync/T-BC-KPI/downstream-master-port-relative-constant-time-error/testimpl.py"$CTER_PORT_ARGS]
+["sync/T-BC-KPI/downstream-master-port-relative-dynamic-time-error/testimpl.py"$CTER_PORT_ARGS]
+EOF
+        fi
     fi
 
     for row in $(jq -c .[] $DEVJSON); do
@@ -427,6 +1071,8 @@ create_junit() {
     case "$TEST_MODE" in
         "gm") test_suite_name="T-GM Tests" ;;
         "bc") test_suite_name="T-BC/T-TSC Tests" ;;
+        "gm-holdover") test_suite_name="T-GM Holdover Tests" ;;
+        "bc-holdover") test_suite_name="T-BC Holdover Tests" ;;
     esac
 
     cat $TESTJSON | \
@@ -460,6 +1106,8 @@ create_pdf() {
     case "$TEST_MODE" in
         "gm") subtitle="T-GM with GNSS" ;;
         "bc") subtitle="T-BC/T-TSC" ;;
+        "gm-holdover") subtitle="T-GM Holdover" ;;
+        "bc-holdover") subtitle="T-BC Holdover" ;;
     esac
 
     local config=$ARTEFACTDIR/reportgen_config.json
@@ -481,6 +1129,10 @@ create_pdf() {
             "baseurl": "${BASEURL_TEST_IDS}"
         },
         "T-BC/T-TSC Tests": {
+            "repository": "vse-sync-test.git",
+            "baseurl": "${BASEURL_TEST_IDS}"
+        },
+        "T-GM Holdover Tests": {
             "repository": "vse-sync-test.git",
             "baseurl": "${BASEURL_TEST_IDS}"
         },
@@ -520,6 +1172,9 @@ audit_container > $DATADIR/repo_audit
 if [ ! -z "$LOCAL_KUBECONFIG" ]; then
     echo "Running Collection"
     verify_env
+    if [ -n "$JUMPHOST_IP" ]; then
+        verify_jumphost
+    fi
     collect_data
 else
     echo "Skipping data collection"
