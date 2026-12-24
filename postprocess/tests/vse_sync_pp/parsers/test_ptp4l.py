@@ -7,6 +7,7 @@ from decimal import Decimal
 
 from vse_sync_pp.parsers.ptp4l import (
     TimeErrorParser,
+    SelectedMasterParser,
 )
 
 from .test_parser import ParserTestBuilder
@@ -63,6 +64,47 @@ class TestTimeErrorParser(TestCase, metaclass=ParserTestBuilder):
             (Decimal("681011.839"), "eth3", -23947, "s0", 0, 11350),
             (Decimal("681011.839"), "eth0", 1150, "s1", 25000, 8500),
             (Decimal("681012.840"), "enp2s0f0", -4552, "s2", -30035, 10385),
+        ),
+    )
+
+
+class TestSelectedMasterParser(TestCase, metaclass=ParserTestBuilder):
+    """Test cases for vse_sync_pp.parsers.ptp4l.SelectedMasterParser"""
+
+    constructor = SelectedMasterParser
+    id_ = "ptp4l/selected-master"
+    elems = ("timestamp", "clock_id")
+    accept = (
+        (
+            "ptp4l[483937.658]: selected best master clock b47af1.fffe.d948b7",
+            (Decimal("483937.658"), "b47af1.fffe.d948b7"),
+        ),
+        (
+            "ptp4l[483966.700]: selected best master clock b4e9b8.fffe.5ec86b",
+            (Decimal("483966.700"), "b4e9b8.fffe.5ec86b"),
+        ),
+    )
+    reject = ()
+    discard = (
+        # Wrong message
+        "ptp4l[483937.658]: new foreign master b4e9b8.fffe.5ec86b-1",
+        # Missing clock id
+        "ptp4l[483937.658]: selected best master clock",
+        # Invalid timestamp
+        "ptp4l[invalid]: selected best master clock b47af1.fffe.d948b7",
+    )
+    file = (
+        "\n".join(
+            (
+                "foo",
+                "ptp4l[483937.658]: selected best master clock b47af1.fffe.d948b7",
+                "bar",
+                "ptp4l[483966.700]: selected best master clock b4e9b8.fffe.5ec86b",
+            )
+        ),
+        (
+            (Decimal("483937.658"), "b47af1.fffe.d948b7"),
+            (Decimal("483966.700"), "b4e9b8.fffe.5ec86b"),
         ),
     )
 

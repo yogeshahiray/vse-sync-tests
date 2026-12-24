@@ -1,0 +1,4 @@
+display_name: "PERF-TBC002-R1/R2: Class C Noise Tolerance / No Alarms"
+parameters:
+  transient-period/s: 300
+  min-test-duration/s: 1000

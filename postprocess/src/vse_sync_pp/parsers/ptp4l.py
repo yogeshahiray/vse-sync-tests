@@ -58,3 +58,39 @@ class TimeErrorParser(Parser):
                 matched.group(6),  # path_delay
             ))
         return None
+
+
+class SelectedMasterParser(Parser):
+    """Parse ptp4l's BMCA best-master-clock selection events.
+
+    This line is logged only when ptp4l's BMCA (re)selects a best master
+    clock, not periodically - so an unchanging clock identity across every
+    parsed event (including the common case of zero events in a steady,
+    already-locked window) is the "no reference switch" evidence, not the
+    presence of matching log lines.
+    """
+    id_ = 'ptp4l/selected-master'
+    elems = ('timestamp', 'clock_id')
+    y_name = 'clock_id'
+    parsed = namedtuple('Parsed', elems)
+
+    _regexp = re.compile(
+        r'^ptp4l\[(?P<timestamp>\d+\.?\d*)\]:\s+'
+        r'selected best master clock\s+(?P<clock_id>\S+)$'
+    )
+
+    def make_parsed(self, elems):
+        if len(elems) < len(self.elems):
+            raise ValueError(elems)
+        timestamp = parse_decimal(elems[0])
+        clock_id = str(elems[1])
+        return self.parsed(timestamp, clock_id)
+
+    def parse_line(self, line):
+        matched = self._regexp.match(line)
+        if matched:
+            return self.make_parsed((
+                matched.group(1),  # timestamp
+                matched.group(2),  # clock_id
+            ))
+        return None

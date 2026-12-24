@@ -1,0 +1,109 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= T-BC KPI: Class C noise tolerance
+
+This test verifies a project-defined Key Performance Indicator (KPI) for
+the T-BC/T-TSC: that it tolerates dynamic time error (dTE) at its PTP input
+matching the G.8271.1 network limit (clause 7.3) without losing lock,
+switching reference, or raising an alarm.
+
+This single test implementation also covers *PERF-TBC002-R2: No Alarms*.
+R2 asks for the SUT to show no state changes, no alarms, and no reference
+switches while the maximum tolerable noise from G.8273.2 section 7.2 is
+applied at the PTP input - the same three checks this test already makes
+(see Acceptance criteria), and the same HW gap as R1 applies: this harness
+has no noise generator to apply or distinguish the G.8273.2 section 7.2
+profile from the G.8271.1 clause 7.3 one used for R1. Since this harness
+cannot drive or verify either stimulus, and the pass/fail evidence it reads
+back from the SUT is identical either way, R1 and R2 share this one test
+rather than duplicating the same checks under two names. R1 additionally
+records the output time error as context; R2 does not require that, but
+does no harm.
+
+IMPORTANT: This test needs a PTP impairment generator or analyser capable
+of emulated-GM mode, wired upstream of the SUT, to apply and verify a
+G.8271.1-conformant noise mask at the PTP input - this harness has no such
+generator. The sections below describe what this test implementation
+covers from data this harness already collects, and what it does not.
+
+== Goal
+
+Verify that, while the PTP input is subjected to dynamic time error noise
+at the G.8271.1 clause 7.3 network limit for the whole observation period,
+the T-BC/T-TSC remains in Locked state, does not switch upstream reference,
+and raises no alarm.
+
+== Scope
+
+* Verify the SUT's upstream-facing port stays in a locked servo state for
+  the whole observation period (after an initial transient window)
+* Verify the SUT's BMCA does not reselect a different upstream master
+  clock during the observation period
+* Record the SUT's own upstream time-error statistics across the run
+* Record a downstream port's externally captured output time error across
+  the run, when that capture is available - this is not a pass/fail
+  criterion (G.8273.2 sets no output limit under tolerance conditions), but
+  clean output while the input is at the network limit is evidence the
+  clock tolerated the noise rather than merely failing to notice it
+
+== Out of scope
+
+* Generating the G.8271.1 clause 7.3 noise mask at the PTP input - this
+  needs a PTP impairment generator or analyser in emulated-GM mode, which
+  this harness has no hardware to drive. `tc netem`-style packet-loss
+  injection (used elsewhere in this repository, e.g.
+  `tests/system-tests/ran-du/tests/ptp-3wpc.go`) is not a substitute: it
+  shapes packet delivery, not a calibrated, verifiable phase/time-error
+  waveform, and cannot be shown to track the mask
+* Verifying the applied stimulus against the G.8271.1 mask - a tolerance
+  test that does not evidence the noise it applied proves nothing about
+  tolerance, but that evidence must come from the impairment generator's
+  own measurement, which this harness does not have
+* Determining the upstream-relayed clock class (e.g. via PARENT_DATA_SET):
+  this harness's existing PMC capture only queries
+  GRANDMASTER_SETTINGS_NP (the SUT's own self-declared settings when
+  acting as GM), which is the wrong query for what the SUT hears from its
+  own upstream reference. "No reference switch" is instead verified from
+  the SUT's own BMCA master-selection log events (see below)
+* Direct consumption of `openshift_ptp_clock_state`,
+  `openshift_ptp_clock_class`, or `openshift_ptp_interface_role` Prometheus
+  metrics, or PTP CloudEvents, as a live feed - this test instead uses the
+  SUT's own daemon log, already collected by this harness for every run,
+  as an equivalent, data-grounded proxy for lock state and alarms
+* Validation of the test environment or the SUT, and provision of the
+  SUT or the external measurement device(s)
+
+== Acceptance criteria
+
+1. The SUT's upstream-facing port's servo state stays in the locked set
+   for the whole observation window (after the initial transient)
+2. The SUT's BMCA selects only one distinct master clock identity during
+   the observation window (zero selection events during an already-locked,
+   steady window is the normal case, not a failure)
+3. The test window is at least 1000 seconds long
+
+== Reported results
+
+The analysis reports the SUT's own upstream time-error statistics, the
+distinct master clock identities its BMCA selected during the run (an
+empty list in the normal case), a count of samples observed outside the
+locked state (and the first such occurrence, if any), and - when a
+downstream capture is supplied - the externally measured output time-error
+statistics, reported for context only.
+
+== Test procedure
+
+1. Establish normal, locked conditions on the SUT
+2. Using a PTP impairment generator or analyser in emulated-GM mode
+   upstream of the SUT, apply dynamic time error noise at the G.8271.1
+   clause 7.3 network limit for at least 1000 seconds, verifying the
+   applied stimulus against the mask independently
+3. Collect the SUT's own daemon log for the whole observation period (the
+   same log `ptp4l-offset-to-grandmaster` uses)
+4. Optionally, on an external jumphost wired to a downstream port, run
+   `ptp4l` in free-running monitor mode for the same period (the same
+   capture `downstream-master-port-time-error` uses)
+5. Verify the SUT's upstream port state and BMCA selection events meet the
+   acceptance criteria
