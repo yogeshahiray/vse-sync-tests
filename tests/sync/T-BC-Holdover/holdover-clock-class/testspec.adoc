@@ -1,0 +1,81 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= T-BC Holdover: Holdover clock class
+
+This test verifies a project-defined Key Performance Indicator (KPI) for the
+T-BC: the clockClass progression it relays/self-declares downstream through
+holdover, following loss of its upstream PTP reference. As with
+`holdover-entry-time`, this requires the test harness to intentionally stop
+the jumphost's grandmaster part way through data collection, so it cannot be
+run alongside the `sync/T-BC-KPI/*` suite against the same collected
+dataset.
+
+A boundary clock normally relays its upstream grandmaster's clockClass
+unchanged in its downstream Announce messages; it only substitutes its own
+value once it decides it is itself the best clock in the domain (having lost
+its upstream reference). The exact clockClass values and ladder a given
+deployment/profile uses for this self-declared state are configurable (see
+config.yaml) rather than fixed, since - unlike a T-GM's GNSS-loss states -
+there is no single value this project asserts applies universally.
+
+As with `holdover-entry-time`, the clockClass series is captured externally
+via PMC GET PARENT_DATA_SET against a jumphost-side monitor, since a
+boundary clock's own GRANDMASTER_SETTINGS_NP reflects local-GM settings, not
+what it is actually relaying downstream.
+
+IMPORTANT: It is critical to note that the results of this test are only valid
+when both the test environment and the System Under Test (SUT) have been
+independently validated. While requirements on their acceptability are not
+defined here, it is noted that they include timestamping accuracy.
+
+== Goal
+
+Verify that, after the SUT's upstream PTP reference is lost, the clockClass
+it relays/self-declares downstream only ever takes a locked or configured
+holdover value, and eventually reaches the configured freerun value - i.e.
+the holdover budget was correctly exhausted rather than the clock remaining
+falsely "in spec" indefinitely.
+
+== Scope
+
+* Verify the clock is locked (clockClass 6) immediately before the
+  upstream-PTP-loss event
+* Verify every clockClass observed after the upstream-PTP-loss event is
+  either locked or one of the configured holdover classes
+* Verify the configured freerun class is eventually reached
+
+== Out of scope
+
+* Independent validation of the test environment
+* Independent validation of the SUT
+* Provision SUT
+* The mechanism used to induce upstream PTP loss
+* Strict transition-legality between holdover tiers (unlike the T-GM
+  equivalent test, no ordering between intermediate holdover classes is
+  enforced - only that observed classes stay within the configured set and
+  freerun is eventually reached)
+* Holdover duration or recovery time after the upstream reference is
+  restored
+
+== Acceptance criteria
+
+1. The clock reports clockClass 6 (LOCKED) immediately before the
+   upstream-PTP-loss event
+2. Every clockClass reported after the upstream-PTP-loss event is in
+   `holdover-clock-classes` (or still 6)
+3. `freerun-clock-class` is reported at least once after the
+   upstream-PTP-loss event
+
+== Test procedure
+
+1. Establish normal, locked conditions
+2. Begin capturing PMC GET PARENT_DATA_SET samples from the jumphost-side
+   monitor
+3. Stop the jumphost's grandmaster and record the timestamp at which this
+   was done
+4. Continue capturing samples for long enough to observe the clockClass
+   reach the configured freerun value
+5. Verify sampled data, together with the recorded upstream-PTP-loss
+   timestamp, meets acceptance criteria

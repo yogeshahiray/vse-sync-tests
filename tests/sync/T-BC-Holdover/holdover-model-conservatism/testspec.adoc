@@ -1,0 +1,106 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= T-BC Holdover: Holdover time-error model conservatism
+
+Per https://www.itu.int/rec/T-REC-G.8273.2[G.8273.2] section 7.4.2.1, the
+holdover MTIE mask for Class C is still for further study (FFS), so there is
+no absolute numeric compliance verdict available yet for a T-BC's holdover
+time-error performance. Whether the T-BC's own self-reported holdover model
+is *conservative*, however, is assertable today: if the clock's actual time
+error ever exceeds what its self-reported DPLL model claims, the T-BC would
+report `Holdover-In-Spec` while it is actually out of spec, and the
+`MaxInSpecOffset`/`LocalMaxHoldoverOffSet` boundaries it exposes to operators
+would fire late. That is a functional defect in the clock's own reporting,
+not merely a performance shortfall, and it is invisible to a test that only
+checks the self-reported model against a flat KPI target (see
+`holdover-time-error`) - a model that is always "comfortably within target"
+could still be systematically wrong in the unsafe direction.
+
+This test checks exactly that: it pairs each sample of the SUT's
+self-reported ('modelled') DPLL holdover time error with the
+nearest-in-time, externally-measured time error from a jumphost wired to
+one of the SUT's downstream ports (the same independent measurement
+`holdover-performance-metrics-external` uses), and asserts that the model
+bounds the measurement, allowing for the measurement setup's own stated
+uncertainty (`U`):
+
+    |measured time error| <= |modelled time error| + U
+
+The worst-case margin (and when it occurs) is reported regardless of
+pass/fail, so a comfortably-passing result can still be inspected for how
+much margin the model actually carries.
+
+The upstream-loss event itself is not observable from the collected data
+alone, so its timestamp is recorded by the test harness at the moment it
+stops the jumphost's grandmaster, and supplied to this test as a
+side-channel file.
+
+The jumphost's free-running `ptp4l` monitor logs its own timestamps as
+CLOCK_MONOTONIC (seconds since the jumphost booted), not wall-clock time, so
+they do not share a timeline with the SUT's absolute-timestamped DPLL series
+until converted. The test harness captures the jumphost's
+wall-clock-to-monotonic offset once per run and this test adds it to every
+jumphost sample's timestamp before cross-referencing the two streams.
+
+IMPORTANT: It is critical to note that the results of this test are only valid
+when both the test environment and the System Under Test (SUT) have been
+independently validated. While requirements on their acceptability are not
+defined here, it is noted that they include timestamping accuracy, and in
+particular the stated measurement uncertainty (`U`) configured for this
+test must reflect that validated setup, not an arbitrary placeholder.
+
+== Goal
+
+Verify that the SUT's self-reported holdover time-error model never
+under-reports the externally-measured time error by more than the stated
+measurement uncertainty, throughout the target holdover duration.
+
+== Scope
+
+* Pairing of the SUT's self-reported ('modelled') DPLL holdover time error
+  with the nearest-in-time externally-measured time error
+* Assertion that the externally-measured magnitude never exceeds the
+  modelled magnitude by more than the configured measurement uncertainty,
+  at any paired sample within the target holdover duration
+* Reporting of the worst-case conservatism margin and when it occurs
+
+== Out of scope
+
+* An absolute MTIE compliance verdict (FFS in G.8273.2 for Class C
+  holdover - see `holdover-mtie` for the unverdicted baseline)
+* Grading the modelled or measured time error against a flat KPI target
+  (see `holdover-time-error` and `holdover-performance-metrics-external`)
+* Independent validation of the test environment
+* Independent validation of the SUT
+* Provision of the SUT or the external measurement device
+* Characterizing the measurement uncertainty (`U`) itself - this test
+  consumes a pre-validated value, it does not derive one
+* The mechanism used to induce upstream PTP loss
+* Clock class progression or holdover entry time (see the other
+  T-BC-Holdover tests)
+* Ambient temperature and oscillator power-on time context (recorded
+  separately, where available, alongside this test's result - see
+  FUNC-TBC014-R7)
+* 1PPS output time error (this test covers PTP output only)
+
+== Acceptance criteria
+
+1. At every paired sample within the target holdover duration, the
+   externally-measured time error magnitude does not exceed the modelled
+   time error magnitude by more than the configured measurement
+   uncertainty
+2. The test window covers at least the target holdover duration
+
+== Test procedure
+
+1. Establish normal, locked conditions on the SUT
+2. Begin capturing DPLL time-error samples on the SUT and, independently,
+   time-error samples on a jumphost wired to a downstream port under test
+3. Stop the jumphost's grandmaster and record the timestamp at which this
+   was done
+4. Continue capturing samples for at least the target holdover duration
+5. Pair each DPLL sample with its nearest externally-measured sample and
+   verify the conservatism inequality holds throughout, reporting the
+   worst-case margin

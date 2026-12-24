@@ -1,0 +1,119 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= T-BC Holdover: Holdover performance metrics (externally measured)
+
+This test is informational, not a pass/fail Key Performance Indicator (KPI)
+check: actual holdover performance - the slope of time error drift while
+the clock is disciplined from its own oscillator model rather than its
+upstream PTP reference - depends on the SUT's hardware oscillator quality,
+so there is no single numeric target that applies across hardware. Instead,
+this test verifies that the system exposes the offset and holdover duration
+metrics operators need to judge compliance against their own deployment's
+requirements, and reports those metrics.
+
+Unlike `holdover-performance-metrics`, which uses the DPLL's own
+self-reported offset (a physics-based projection, not a measurement against
+a live reference), this test uses a jumphost wired to one of the SUT's
+downstream ports, running `ptp4l` in free-running monitor mode: it observes
+the port's actual PTP traffic and computes the offset without disciplining
+its own clock, so the reported drift rate and offset statistics are derived
+from an independent measurement, not the SUT's own projection.
+
+A boundary clock's own GRANDMASTER_SETTINGS_NP reflects its local-GM
+settings, not what it is actually relaying downstream, so - as with
+`holdover-entry-time` and `holdover-clock-class` - the holdover window is
+identified from the clockClass the jumphost polls externally via PMC GET
+PARENT_DATA_SET (any of the four holdover tiers - in-spec or out-of-spec -
+counts, matching the scope of the DPLL's single holdover state, which does
+not itself distinguish tiers).
+
+The jumphost's free-running `ptp4l` monitor logs its own timestamps as
+CLOCK_MONOTONIC (seconds since the jumphost booted), not wall-clock time, so
+they do not share a timeline with the clockClass series (also captured on
+the jumphost, but timestamped by the PMC-polling loop's own wall clock)
+until converted. The test harness captures the jumphost's
+wall-clock-to-monotonic offset once per run (one offset covers the whole
+jumphost, since CLOCK_MONOTONIC is shared system-wide) and this test adds it
+to every jumphost monitor-log sample's timestamp before cross-referencing
+the two streams.
+
+Like the other T-BC-Holdover tests, this requires the test harness to
+intentionally stop the jumphost's grandmaster part way through data
+collection, so it cannot be run alongside the `sync/T-BC-KPI/*` suite
+against the same collected dataset.
+
+This test shares its collected dataset with the other T-BC-Holdover tests.
+It does not require the full configured holdover duration to produce a
+useful result (unlike `holdover-time-error` and `holdover-performance-metrics`):
+it simply reports whatever is observed, noting when the observation window
+ended before holdover was exited (so the reported holdover duration is a
+lower bound, not necessarily the full duration the clock could sustain
+holdover).
+
+The upstream-loss event itself is not observable from the collected data
+alone, so its timestamp is recorded by the test harness at the moment it
+stops the jumphost's grandmaster, and supplied to this test as a
+side-channel file alongside the usual clockClass and jumphost monitoring
+samples.
+
+IMPORTANT: It is critical to note that the results of this test are only valid
+when both the test environment and the System Under Test (SUT) have been
+independently validated. While requirements on their acceptability are not
+defined here, it is noted that they include timestamping accuracy.
+
+== Goal
+
+Verify that the system exposes offset and holdover duration metrics during
+holdover, and report the externally-measured drift rate, offset statistics
+and holdover duration for operators to judge against their own deployment
+requirements.
+
+== Scope
+
+* Cross-reference the externally-polled clockClass series against the
+  externally-measured downstream port time error, pairing each external
+  time-error sample with the most recently reported clockClass at or
+  before it
+* Verify at least one externally-measured sample is paired with a holdover
+  clockClass (in-spec or out-of-spec) at some point after the
+  upstream-PTP-loss event
+* Report the observed holdover duration (time spent classified holdover),
+  noting whether the clock exited holdover within the observation window or
+  the window simply ended first
+* Report descriptive statistics (min/max/mean/stddev/variance) of the
+  externally-measured time error while classified holdover
+* Report the least-squares slope of that externally-measured time error
+  against elapsed time, as an estimate of the oscillator's drift rate
+
+== Out of scope
+
+* Grading the reported metrics against any fixed numeric target - see
+  `holdover-time-error` for the KPI check that does
+* Independent validation of the test environment
+* Independent validation of the SUT
+* Provision of the SUT or the external measurement device
+* The mechanism used to induce upstream PTP loss
+* How quickly the clock enters holdover (see `holdover-entry-time`)
+* The legality of clockClass state transitions (see `holdover-clock-class`)
+* Recovery time or time error after the upstream reference is restored
+
+== Acceptance criteria
+
+1. At least one externally-measured sample is paired with a holdover
+   clockClass after the upstream-PTP-loss event
+2. The observed holdover duration, offset statistics and drift rate are
+   reported in the test's analysis output
+
+== Test procedure
+
+1. Establish normal, locked conditions on the SUT
+2. On an external jumphost wired to a downstream port under test, run
+   `ptp4l` in free-running monitor mode, and separately poll it via PMC GET
+   PARENT_DATA_SET for the relayed clockClass
+3. Stop the jumphost's grandmaster and record the timestamp at which this
+   was done
+4. Continue capturing samples
+5. Verify sampled data, together with the recorded upstream-PTP-loss
+   timestamp, meets acceptance criteria, and report the observed metrics

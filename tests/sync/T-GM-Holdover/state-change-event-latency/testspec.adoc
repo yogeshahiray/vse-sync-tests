@@ -1,0 +1,59 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= T-GM Holdover: State-change event publish latency
+
+This test verifies a project-defined Key Performance Indicator (KPI): how
+quickly `cloud-event-proxy` publishes a CloudEvent after the underlying
+state change it reports actually occurred. This is not specific to
+holdover - it applies to any CloudEvent `cloud-event-proxy` publishes
+(clock class, lock state, synchronization state, ...) - but it is run here,
+under the `gm-holdover` test mode, because the GNSS fault injection that
+mode performs is the only reliable way in this test suite to induce enough
+state changes to produce events to measure. During an uninterrupted locked
+run no such events occur at all.
+
+Each published event's own JSON body carries its occurrence time (the
+`time` field, set when the underlying value changed), while the klog line
+`cloud-event-proxy` writes when publishing it carries a closely later
+timestamp. The delta between those two timestamps is the publish latency
+this test checks against a flat KPI target.
+
+IMPORTANT: It is critical to note that the results of this test are only valid
+when both the test environment and the System Under Test (SUT) have been
+independently validated. While requirements on their acceptability are not
+defined here, it is noted that they include timestamping accuracy.
+
+== Goal
+
+Verify that `cloud-event-proxy` publishes every observed CloudEvent within
+a flat KPI target of the occurrence time recorded in that event.
+
+== Scope
+
+* Verify the publish latency of every CloudEvent published during the test
+  window stays within the KPI target
+
+== Out of scope
+
+* Independent validation of the test environment
+* Independent validation of the SUT
+* Provision SUT
+* The mechanism used to induce state changes (see `holdover-entry-time`)
+* Whether any particular state change occurred, or was itself correct
+* Delivery latency to CloudEvent subscribers beyond publish by
+  `cloud-event-proxy`
+
+== Acceptance criteria
+
+1. No published CloudEvent's publish latency (klog publish timestamp minus
+   the event's own occurrence timestamp) exceeds the KPI target (default
+   1 second)
+
+== Test procedure
+
+1. Begin capturing the `cloud-event-proxy` container log
+2. Induce one or more state changes (e.g. via GNSS fault injection)
+3. Continue capturing for long enough to observe the resulting events
+4. Verify every published event's latency meets the acceptance criteria

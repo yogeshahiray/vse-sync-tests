@@ -1,0 +1,81 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= T-GM Holdover: Holdover time error
+
+This test verifies a project-defined Key Performance Indicator (KPI) for the
+T-GM: that the projected time error during holdover stays within a flat
+target by a given duration after GNSS loss. Unlike the `sync/T-GM-KPI/*`
+suite, this test requires the test harness to intentionally degrade GNSS
+reception part way through data collection, so it cannot be run alongside
+those tests against the same collected dataset - they assume a continuous,
+uninterrupted locked window and would fail if run against data containing a
+deliberate GNSS outage.
+
+No independent time reference is available once GNSS is lost, so time error
+cannot be measured directly. Instead this test uses the DPLL's own
+self-reported holdover offset - a physics-based projection derived from its
+characterized oscillator model, not a measurement against a live reference -
+captured via the linuxptp-daemon's DPLL monitoring log. This is the
+recognised way to validate holdover accuracy claims in the absence of an
+independent reference.
+
+This test shares its collected dataset with `holdover-entry-time` and
+`holdover-clock-class`, but requires the same long observation window as
+`holdover-clock-class`: the target duration (4 hours by default) must
+elapse within the GNSS outage induced by the test harness for this test to
+produce a meaningful result.
+
+The GNSS-loss event itself is not observable from the collected PTP data
+alone, so its timestamp is recorded by the test harness at the moment it
+induces the outage, and supplied to this test as a side-channel file
+alongside the usual DPLL monitoring samples.
+
+IMPORTANT: It is critical to note that the results of this test are only valid
+when both the test environment and the System Under Test (SUT) have been
+independently validated. While requirements on their acceptability are not
+defined here, it is noted that they include timestamping accuracy.
+
+== Goal
+
+Verify that, by a target duration after GNSS reception is lost, the DPLL's
+self-reported projected time error during holdover (state DPLL_HOLDOVER)
+has not exceeded a flat KPI target.
+
+== Scope
+
+* Verify the collected data spans at least the target holdover duration
+  after the GNSS-loss event
+* Verify the DPLL reports a holdover state (DPLL_HOLDOVER) at some point
+  within the target duration
+* Verify the DPLL's self-reported time error, for samples in the holdover
+  state within the target duration, stays within the KPI target
+
+== Out of scope
+
+* Independent validation of the test environment
+* Independent validation of the SUT
+* Provision SUT
+* The mechanism used to induce GNSS loss
+* How quickly the clock enters holdover (see `holdover-entry-time`)
+* The legality of clockClass state transitions (see `holdover-clock-class`)
+* Direct measurement of time error against an independent reference clock
+* Recovery time or time error after GNSS is restored
+
+== Acceptance criteria
+
+1. The collected data extends at least the configured holdover duration
+   (default 14400s / 4 hours) past the GNSS-loss event
+2. At least one DPLL_HOLDOVER sample is observed within that duration
+3. No DPLL_HOLDOVER sample's self-reported time error, within that
+   duration, exceeds the KPI target (default 1500ns)
+
+== Test procedure
+
+1. Establish normal, locked conditions
+2. Begin capturing DPLL monitoring samples
+3. Induce GNSS loss and record the timestamp at which this was done
+4. Continue capturing samples for at least the target holdover duration
+5. Verify sampled data, together with the recorded GNSS-loss timestamp,
+   meets acceptance criteria

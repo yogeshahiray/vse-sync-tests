@@ -1,0 +1,63 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= T-GM Holdover: Holdover entry time
+
+This test verifies a project-defined Key Performance Indicator (KPI) for the
+T-GM: how quickly the clock enters holdover after loss of the GNSS
+reference. Unlike the `sync/T-GM-KPI/*` suite, this test requires the test
+harness to intentionally degrade GNSS reception part way through data
+collection, so it cannot be run alongside those tests against the same
+collected dataset - they assume a continuous, uninterrupted locked window
+and would fail if run against data containing a deliberate GNSS outage.
+
+The GNSS-loss event itself is not observable from the collected PTP data
+alone, so its timestamp is recorded by the test harness at the moment it
+induces the outage, and supplied to this test as a side-channel file
+alongside the usual PMC GRANDMASTER_SETTINGS_NP samples.
+
+IMPORTANT: It is critical to note that the results of this test are only valid
+when both the test environment and the System Under Test (SUT) have been
+independently validated. While requirements on their acceptability are not
+defined here, it is noted that they include timestamping accuracy.
+
+== Goal
+
+Verify that, after GNSS reception is lost, the grandmaster clockClass
+advertised in Announce messages (sampled via PMC GET
+GRANDMASTER_SETTINGS_NP) leaves the locked value (6) within a flat KPI
+target.
+
+== Scope
+
+* Verify the clock is locked (clockClass 6) immediately before the
+  GNSS-loss event
+* Verify the clock leaves the locked state within the KPI target after the
+  GNSS-loss event
+
+== Out of scope
+
+* Independent validation of the test environment
+* Independent validation of the SUT
+* Provision SUT
+* The mechanism used to induce GNSS loss
+* Holdover duration, in-spec/out-of-spec holdover accuracy, or recovery
+  time after GNSS is restored
+
+== Acceptance criteria
+
+1. The clock reports clockClass 6 (LOCKED) immediately before the
+   GNSS-loss event
+2. The clock reports a clockClass other than 6 within 30 seconds of the
+   GNSS-loss event
+
+== Test procedure
+
+1. Establish normal, locked conditions
+2. Begin capturing PMC GRANDMASTER_SETTINGS_NP samples
+3. Induce GNSS loss and record the timestamp at which this was done
+4. Continue capturing samples for long enough to observe the clockClass
+   transition out of locked
+5. Verify sampled data, together with the recorded GNSS-loss timestamp,
+   meets acceptance criteria

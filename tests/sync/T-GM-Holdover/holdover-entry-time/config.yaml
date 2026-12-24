@@ -1,0 +1,4 @@
+---
+display_name: "Verify T-GM holdover entry time meets KPI target"
+parameters:
+  max-entry-time/s: 30

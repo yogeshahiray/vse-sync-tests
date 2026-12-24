@@ -1,0 +1,87 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= T-GM Holdover: In-spec holdover offset (externally measured)
+
+This test verifies a project-defined Key Performance Indicator (KPI) for the
+T-GM: that while the grandmaster classifies itself as holdover in-spec
+(clockClass 7), its actual downstream time error - measured independently of
+the SUT - stays within the tighter in-spec budget (`maxInSpecOffset`), not
+just the looser freerun threshold checked by `holdover-time-error`
+(`localMaxHoldoverOffset`) over the whole holdover duration.
+
+Unlike `holdover-in-spec-offset`, which checks the DPLL's own self-reported
+offset (a physics-based projection, not a measurement against a live
+reference), this test uses a jumphost wired to one of the SUT's downstream
+master ports, running `ptp4l` in free-running monitor mode: it observes the
+port's actual PTP traffic and computes the offset without disciplining its
+own clock, so the raw offset it measures is the port's actual time error.
+The jumphost's own reference clock is disciplined independently (e.g. from
+its own GNSS receiver), so this measurement does not depend on the SUT being
+correct about its own state, other than the clockClass value itself used to
+identify the in-spec window - that classification depends on the SUT's own
+internal error-growth model and cannot be observed any other way.
+
+The jumphost's free-running `ptp4l` monitor logs its own timestamps as
+CLOCK_MONOTONIC (seconds since the jumphost booted), not wall-clock time, so
+they do not share a timeline with the SUT's absolute-timestamped clockClass
+series until converted. The test harness captures the jumphost's
+wall-clock-to-monotonic offset once per run (one offset covers the whole
+jumphost, since CLOCK_MONOTONIC is shared system-wide) and this test adds it
+to every jumphost sample's timestamp before cross-referencing the two
+streams.
+
+This test shares its collected dataset with the other `T-GM-Holdover` tests,
+and like `holdover-entry-time` only needs a short GNSS outage: the in-spec
+window it checks occurs immediately after GNSS loss, well before the
+multi-hour window `holdover-clock-class`/`holdover-time-error` need.
+
+IMPORTANT: It is critical to note that the results of this test are only valid
+when both the test environment and the System Under Test (SUT) have been
+independently validated. While requirements on their acceptability are not
+defined here, it is noted that they include timestamping accuracy.
+
+== Goal
+
+Verify that, whenever the grandmaster reports clockClass 7 (HOLDOVER_IN_SPEC),
+the externally-measured downstream time error at that same point in time
+stays within a flat KPI target.
+
+== Scope
+
+* Cross-reference the clockClass series against the externally-measured
+  downstream port time error, pairing each external sample with the most
+  recently reported clockClass at or before it
+* Verify at least one sample was observed while classified holdover in-spec
+* Verify no such sample's time error exceeds the KPI target
+
+== Out of scope
+
+* Independent validation of the test environment
+* Independent validation of the SUT
+* Provision of the SUT or the external measurement device
+* The mechanism used to induce GNSS loss
+* How quickly the clock enters holdover (see `holdover-entry-time`)
+* The legality of clockClass state transitions (see `holdover-clock-class`)
+* Time error once holdover progresses out of spec or to freerun (see
+  `holdover-time-error`)
+
+== Acceptance criteria
+
+1. At least one externally-measured sample is paired with clockClass 7
+   (HOLDOVER_IN_SPEC)
+2. No such sample's measured time error exceeds the KPI target (default
+   100ns)
+
+== Test procedure
+
+1. Establish normal, locked conditions on the SUT
+2. On an external jumphost wired to a downstream port under test, run
+   `ptp4l` in free-running monitor mode
+3. Begin capturing PMC GRANDMASTER_SETTINGS_NP samples on the SUT alongside
+   the jumphost's monitor log
+4. Induce GNSS loss on the SUT
+5. Continue capturing samples for long enough to observe the in-spec
+   holdover window
+6. Verify the captured data meets acceptance criteria

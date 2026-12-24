@@ -1,0 +1,57 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= T-BC Holdover: CPU overhead (ptp4l)
+
+This test verifies a project-defined Key Performance Indicator (KPI) for the
+T-BC: the CPU overhead of the `ptp4l` process must remain under a flat
+millicpu target throughout the test. Usage is computed from the delta in
+`ptp4l`'s cumulative utime+stime, as sampled periodically from
+`/proc/<pid>/stat` inside the `linuxptp-daemon-container` (the same
+underlying data `top`/`ps` report), aggregated over non-overlapping windows
+of at least `min-interval/s`.
+
+Unlike the other `T-BC-Holdover/*` tests, this one isn't about the upstream
+PTP outage itself - `ptp4l`'s CPU overhead from processing its downstream
+ports' Sync/Announce/Delay_Req traffic doesn't fundamentally change whether
+the node is locked or in holdover. It's included here (sharing the same
+collected dataset as the other holdover tests) purely so `bc-holdover` runs
+get the same CPU overhead coverage `bc` runs do, reusing T-GM's
+CpuUsageAnalyzer unchanged.
+
+IMPORTANT: It is critical to note that the results of this test are only valid
+when both the test environment and the System Under Test (SUT) have been
+independently validated. While requirements on their acceptability are not
+defined here, it is noted that they include timestamping accuracy.
+
+== Goal
+
+Verify that `ptp4l`'s CPU usage does not exceed 20 millicpu over the course
+of a `bc-holdover` run.
+
+== Scope
+
+* Ignore samples in an initial transient window
+* Verify samples in the test window
+
+== Out of scope
+
+* Independent validation of the test environment
+* Independent validation of the SUT
+* Provision SUT
+* CPU overhead of other daemon processes (ts2phc, phc2sys, gpsd, etc.)
+* Any correlation between CPU usage and the upstream-PTP-loss event (see the
+  other `T-BC-Holdover/*` tests for that)
+
+== Acceptance criteria
+
+1. No aggregation window in the test window shows `ptp4l` CPU usage of 20
+   millicpu or more
+2. The test window is at least 1000 seconds long
+
+== Test procedure
+
+1. Capture at least 1000 seconds of `ptp4l` `/proc/<pid>/stat` samples
+   during a `bc-holdover` run
+2. Verify sampled data meets acceptance criteria

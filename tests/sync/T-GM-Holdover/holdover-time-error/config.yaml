@@ -1,0 +1,5 @@
+---
+display_name: "Verify T-GM holdover time error meets KPI target"
+parameters:
+  max-time-error/ns: 1500
+  holdover-duration/s: 14400

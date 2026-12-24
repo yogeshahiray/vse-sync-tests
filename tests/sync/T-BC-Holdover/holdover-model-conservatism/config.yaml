@@ -1,0 +1,11 @@
+---
+display_name: "Verify T-BC holdover time-error model is conservative"
+parameters:
+  # Stated measurement uncertainty (U) of the external measurement setup
+  # (jumphost capture plus PHC timestamping). Override with the value
+  # actually characterized for your test environment - this default is a
+  # placeholder, not a validated figure.
+  measurement-uncertainty/ns: 50
+  # Target holdover duration the comparison must cover: 4 hours for the
+  # WPC default oscillator, 8 hours for an 8-hour module.
+  holdover-duration/s: 14400

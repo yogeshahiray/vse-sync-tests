@@ -1,0 +1,3 @@
+display_name: "Verify T-GM holdover in-spec offset meets KPI target (externally measured)"
+parameters:
+  max-in-spec-offset/ns: 100

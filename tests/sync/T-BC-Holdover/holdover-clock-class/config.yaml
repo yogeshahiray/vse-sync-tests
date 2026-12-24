@@ -1,0 +1,8 @@
+---
+display_name: "Verify T-BC holdover clock class progresses to freerun"
+parameters:
+  # IEEE 1588 / ITU-T G.8275.1 telecom-profile values a T-BC may advertise
+  # once it self-declares as grandmaster after losing its upstream PTP
+  # reference. Override if your deployment's profile differs.
+  holdover-clock-classes: [135, 165, 248]
+  freerun-clock-class: 248

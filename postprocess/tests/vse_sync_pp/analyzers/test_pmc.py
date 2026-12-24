@@ -811,11 +811,11 @@ class TestClockStateAnalyzer(TestCase, metaclass=AnalyzerTestBuilder):
             },
             'rows': (
                 CLOCK_CLASS(Decimal(0), 7, '0xFE', '0xFFFF'),
-                # wrong state transition
+                # holdover budget exhausted: legal transition to freerun
                 CLOCK_CLASS(Decimal(1), 248, '0xFE', '0xFFFF'),
             ),
-            'result': False,
-            'reason': "illegal state transition",
+            'result': True,
+            'reason': None,
             'timestamp': Decimal(0),
             'duration': Decimal(1),
             'analysis': {
@@ -897,11 +897,11 @@ class TestClockStateAnalyzer(TestCase, metaclass=AnalyzerTestBuilder):
             },
             'rows': (
                 CLOCK_CLASS(Decimal(0), 140, '0xFE', '0xFFFF'),
-                # wrong state transition
+                # holdover budget exhausted: legal transition to freerun
                 CLOCK_CLASS(Decimal(1), 248, '0xFE', '0xFFFF'),
             ),
-            'result': False,
-            'reason': "illegal state transition",
+            'result': True,
+            'reason': None,
             'timestamp': Decimal(0),
             'duration': Decimal(1),
             'analysis': {
@@ -983,11 +983,11 @@ class TestClockStateAnalyzer(TestCase, metaclass=AnalyzerTestBuilder):
             },
             'rows': (
                 CLOCK_CLASS(Decimal(0), 150, '0xFE', '0xFFFF'),
-                # wrong state transition
+                # holdover budget exhausted: legal transition to freerun
                 CLOCK_CLASS(Decimal(1), 248, '0xFE', '0xFFFF'),
             ),
-            'result': False,
-            'reason': "illegal state transition",
+            'result': True,
+            'reason': None,
             'timestamp': Decimal(0),
             'duration': Decimal(1),
             'analysis': {
@@ -1069,11 +1069,11 @@ class TestClockStateAnalyzer(TestCase, metaclass=AnalyzerTestBuilder):
             },
             'rows': (
                 CLOCK_CLASS(Decimal(0), 160, '0xFE', '0xFFFF'),
-                # wrong state transition
+                # holdover budget exhausted: legal transition to freerun
                 CLOCK_CLASS(Decimal(1), 248, '0xFE', '0xFFFF'),
             ),
-            'result': False,
-            'reason': "illegal state transition",
+            'result': True,
+            'reason': None,
             'timestamp': Decimal(0),
             'duration': Decimal(1),
             'analysis': {

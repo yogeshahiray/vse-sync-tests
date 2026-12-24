@@ -28,23 +28,31 @@ STATE_NAMES = {
 STATE_TRANSITION = {
     STATE_FREERUN: [STATE_FREERUN, STATE_LOCKED],
     STATE_LOCKED: [STATE_LOCKED, STATE_HOLDOVER_IN_SPEC],
+    # A holdover state may legally transition to FREERUN once its holdover
+    # budget (configured in HardwareConfig as localHoldoverTimeout /
+    # localMaxHoldoverOffset) is exhausted, as well as back to LOCKED if the
+    # reference is restored first.
     STATE_HOLDOVER_IN_SPEC: [STATE_LOCKED,
                              STATE_HOLDOVER_IN_SPEC,
                              STATE_HOLDOVER_OUT_OF_SPEC1,
                              STATE_HOLDOVER_OUT_OF_SPEC2,
-                             STATE_HOLDOVER_OUT_OF_SPEC3],
+                             STATE_HOLDOVER_OUT_OF_SPEC3,
+                             STATE_FREERUN],
     STATE_HOLDOVER_OUT_OF_SPEC1: [STATE_LOCKED,
                                   STATE_HOLDOVER_OUT_OF_SPEC1,
                                   STATE_HOLDOVER_OUT_OF_SPEC2,
-                                  STATE_HOLDOVER_OUT_OF_SPEC3],
+                                  STATE_HOLDOVER_OUT_OF_SPEC3,
+                                  STATE_FREERUN],
     STATE_HOLDOVER_OUT_OF_SPEC2: [STATE_LOCKED,
                                   STATE_HOLDOVER_OUT_OF_SPEC1,
                                   STATE_HOLDOVER_OUT_OF_SPEC2,
-                                  STATE_HOLDOVER_OUT_OF_SPEC3],
+                                  STATE_HOLDOVER_OUT_OF_SPEC3,
+                                  STATE_FREERUN],
     STATE_HOLDOVER_OUT_OF_SPEC3: [STATE_LOCKED,
                                   STATE_HOLDOVER_OUT_OF_SPEC1,
                                   STATE_HOLDOVER_OUT_OF_SPEC2,
-                                  STATE_HOLDOVER_OUT_OF_SPEC3],
+                                  STATE_HOLDOVER_OUT_OF_SPEC3,
+                                  STATE_FREERUN],
 }
 
 BASE_CLOCK_CLASS_COUNT = {

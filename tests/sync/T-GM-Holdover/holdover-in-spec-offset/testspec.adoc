@@ -1,0 +1,73 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= T-GM Holdover: In-spec holdover offset
+
+This test verifies a project-defined Key Performance Indicator (KPI) for the
+T-GM: that while the grandmaster classifies itself as holdover in-spec
+(clockClass 7), its actual time error stays within the tighter in-spec
+budget (`maxInSpecOffset`), not just the looser freerun threshold checked by
+`holdover-time-error` (`localMaxHoldoverOffset`) over the whole holdover
+duration. Unlike the other `T-GM-Holdover` tests, this one does not need the
+test harness to supply a GNSS-loss timestamp: the in-spec holdover window is
+self-evident from the clockClass series alone, so it cross-references two
+passively-collected streams rather than using a side-channel file.
+
+No independent time reference is available once GNSS is lost, so time error
+cannot be measured directly. Instead this test uses the DPLL's own
+self-reported holdover offset - a physics-based projection derived from its
+characterized oscillator model, not a measurement against a live reference -
+captured via the linuxptp-daemon's DPLL monitoring log, cross-referenced
+against the PMC-reported clockClass at the same point in time.
+
+This test shares its collected dataset with the other `T-GM-Holdover` tests,
+and like `holdover-entry-time` only needs a short GNSS outage: the in-spec
+window it checks occurs immediately after GNSS loss, well before the
+multi-hour window `holdover-clock-class`/`holdover-time-error` need.
+
+IMPORTANT: It is critical to note that the results of this test are only valid
+when both the test environment and the System Under Test (SUT) have been
+independently validated. While requirements on their acceptability are not
+defined here, it is noted that they include timestamping accuracy.
+
+== Goal
+
+Verify that, whenever the grandmaster reports clockClass 7 (HOLDOVER_IN_SPEC),
+the DPLL's self-reported time error at that same point in time stays within
+a flat KPI target.
+
+== Scope
+
+* Cross-reference the clockClass series against the DPLL's self-reported
+  offset, pairing each DPLL sample with the most recently reported
+  clockClass at or before it
+* Verify at least one sample was observed while classified holdover in-spec
+* Verify no such sample's time error exceeds the KPI target
+
+== Out of scope
+
+* Independent validation of the test environment
+* Independent validation of the SUT
+* Provision SUT
+* The mechanism used to induce GNSS loss
+* How quickly the clock enters holdover (see `holdover-entry-time`)
+* The legality of clockClass state transitions (see `holdover-clock-class`)
+* Time error once holdover progresses out of spec or to freerun (see
+  `holdover-time-error`)
+* Direct measurement of time error against an independent reference clock
+
+== Acceptance criteria
+
+1. At least one DPLL sample is paired with clockClass 7 (HOLDOVER_IN_SPEC)
+2. No such sample's self-reported time error exceeds the KPI target
+   (default 100ns)
+
+== Test procedure
+
+1. Establish normal, locked conditions
+2. Begin capturing PMC GRANDMASTER_SETTINGS_NP and DPLL monitoring samples
+3. Induce GNSS loss
+4. Continue capturing samples for long enough to observe the in-spec
+   holdover window
+5. Verify sampled data meets acceptance criteria

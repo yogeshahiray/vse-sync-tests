@@ -1,0 +1,10 @@
+---
+display_name: "Report T-BC holdover MTIE baseline (externally measured, no compliance mask defined)"
+parameters:
+  # No settling period is excluded by default: unlike the locked-mode
+  # wander tests, this observes the holdover transition itself, not
+  # steady-state lock acquisition. Note transient-period/s is applied as a
+  # sample-index offset, not a true elapsed-seconds offset, matching
+  # TimeIntervalErrorAnalyzerBase's existing behaviour.
+  transient-period/s: 0
+  min-test-duration/s: 60

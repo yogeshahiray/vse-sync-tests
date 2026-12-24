@@ -1,0 +1,83 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= T-BC Holdover: MTIE baseline (externally measured)
+
+Per https://www.itu.int/rec/T-REC-G.8273.2[G.8273.2] section 7.4.2.1, the
+holdover MTIE (Maximum Time Interval Error) mask for Class C is still for
+further study (FFS). This test therefore reports a baseline rather than a
+verdict: it computes MTIE, using the same methodology as the locked-mode
+wander tests (a 0.1Hz low-pass filter followed by `allantools.mtie`), over
+the holdover window of a jumphost-measured downstream port time error,
+and records the resulting curve's statistics for future specification
+compliance once a Class C mask is defined.
+
+This test is purely informational - it never fails due to the computed
+MTIE values themselves (only due to missing or insufficient data). See
+`holdover-model-conservatism` for the related holdover-accuracy check that
+is assertable today, independent of the MTIE mask.
+
+The upstream-loss event itself is not observable from the collected data
+alone, so its timestamp is recorded by the test harness at the moment it
+stops the jumphost's grandmaster, and supplied to this test as a
+side-channel file.
+
+The jumphost's free-running `ptp4l` monitor logs its own timestamps as
+CLOCK_MONOTONIC (seconds since the jumphost booted), not wall-clock time,
+while the upstream-PTP-loss event timestamp is wall-clock time. The test
+harness captures the jumphost's wall-clock-to-monotonic offset once per
+run and this test adds it to every jumphost sample's timestamp before
+restricting to the holdover window.
+
+IMPORTANT: It is critical to note that the results of this test are only valid
+when both the test environment and the System Under Test (SUT) have been
+independently validated. While requirements on their acceptability are not
+defined here, it is noted that they include timestamping accuracy.
+
+== Goal
+
+Report a baseline MTIE curve of the externally-measured downstream port
+time error during holdover, for future specification compliance once
+G.8273.2 defines a Class C holdover MTIE mask.
+
+== Scope
+
+* Computation of MTIE (via a 0.1Hz low-pass filter followed by
+  `allantools.mtie`, matching the locked-mode wander tests' methodology)
+  over the externally-measured time error from the upstream-PTP-loss event
+  onward
+* Reporting descriptive statistics (min/max/mean/stddev/variance) of the
+  resulting MTIE curve
+
+== Out of scope
+
+* Any pass/fail verdict against an MTIE mask - no Class C holdover mask is
+  defined yet (FFS)
+* Grading time error against a flat KPI target (see `holdover-time-error`
+  and `holdover-performance-metrics-external`)
+* The model-conservatism check that is assertable today (see
+  `holdover-model-conservatism`)
+* Independent validation of the test environment
+* Independent validation of the SUT
+* Provision of the SUT or the external measurement device
+* The mechanism used to induce upstream PTP loss
+* 1PPS output time error (this test covers PTP output only)
+
+== Acceptance criteria
+
+1. At least `min-test-duration/s` of externally-measured time-error data is
+   available from the upstream-PTP-loss event onward
+2. The resulting MTIE curve's statistics are reported in the test's
+   analysis output (no pass/fail threshold applies)
+
+== Test procedure
+
+1. Establish normal, locked conditions on the SUT
+2. On an external jumphost wired to a downstream port under test, run
+   `ptp4l` in free-running monitor mode
+3. Stop the jumphost's grandmaster and record the timestamp at which this
+   was done
+4. Continue capturing samples
+5. Compute MTIE over the externally-measured time error from the
+   upstream-PTP-loss event onward and report its statistics

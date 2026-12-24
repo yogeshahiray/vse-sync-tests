@@ -1,0 +1,63 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= T-BC Holdover: Holdover time error
+
+This test verifies a project-defined Key Performance Indicator (KPI) for the
+T-BC: projected time error during holdover, following loss of its upstream
+PTP reference. As with the other T-BC-Holdover tests, this requires the test
+harness to intentionally stop the jumphost's grandmaster part way through
+data collection, so it cannot be run alongside the `sync/T-BC-KPI/*` suite
+against the same collected dataset.
+
+No independent time reference is available once the upstream PTP reference
+is lost, so this cannot measure time error directly. Instead it uses the
+DPLL's own self-reported holdover offset - a physics-based projection
+derived from its characterized oscillator model, not a measurement against
+a live reference. This is the same mechanism T-GM's holdover-time-error
+test uses: the DPLL hardware and its oscillator model don't depend on
+whether the node is acting as a T-GM or a T-BC.
+
+IMPORTANT: It is critical to note that the results of this test are only valid
+when both the test environment and the System Under Test (SUT) have been
+independently validated. While requirements on their acceptability are not
+defined here, it is noted that they include timestamping accuracy.
+
+== Goal
+
+Verify that the DPLL's self-reported holdover time error stays within a
+flat KPI target, over a target holdover duration, following loss of the
+upstream PTP reference.
+
+== Scope
+
+* Verify the DPLL's self-reported time error, while in the DPLL holdover
+  state, stays within the KPI target for the target holdover duration
+
+== Out of scope
+
+* Independent validation of the test environment
+* Independent validation of the SUT
+* Provision SUT
+* The mechanism used to induce upstream PTP loss
+* An independently-measured (rather than self-reported) time error during
+  holdover
+* Clock class progression (see holdover-clock-class) or holdover entry time
+  (see holdover-entry-time)
+
+== Acceptance criteria
+
+1. The DPLL's self-reported time error, while in the DPLL holdover state,
+   stays within 1500ns for at least 14400s (4 hours) following the
+   upstream-PTP-loss event
+
+== Test procedure
+
+1. Establish normal, locked conditions
+2. Begin capturing DPLL time-error samples
+3. Stop the jumphost's grandmaster and record the timestamp at which this
+   was done
+4. Continue capturing samples for at least the target holdover duration
+5. Verify sampled data, together with the recorded upstream-PTP-loss
+   timestamp, meets acceptance criteria

@@ -57,7 +57,7 @@ def uses_canonical_method(Parser):
     module = Parser.__module__
     parser_name = module.split('.')[-1] if '.' in module else module
     return parser_name in {
-        'dpll', 'pmc', 'gnss', 'ptp4l_cpu', 'ptp4l_sync_rate', 'ptp4l_announce_rate',
+        'dpll', 'pmc', 'gnss', 'ptp4l_cpu', 'ptp4l_sync_rate', 'ptp4l_announce_rate', 'cloudevent',
     }
 
 

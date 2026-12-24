@@ -1,0 +1,92 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= T-GM Holdover: Holdover performance metrics
+
+This test is informational, not a pass/fail Key Performance Indicator (KPI)
+check: actual holdover performance - the slope of time error drift while
+the clock is disciplined from the DPLL's own oscillator model rather than
+GNSS - depends on the SUT's hardware oscillator quality, so there is no
+single numeric target that applies across hardware. Instead, this test
+verifies that the system exposes the offset and holdover duration metrics
+operators need to judge compliance against their own deployment's
+requirements, and reports those metrics.
+
+Like `holdover-time-error`, this test requires the test harness to
+intentionally degrade GNSS reception part way through data collection, so
+it cannot be run alongside the `sync/T-GM-KPI/*` suite against the same
+collected dataset - those tests assume a continuous, uninterrupted locked
+window and would fail if run against data containing a deliberate GNSS
+outage.
+
+No independent time reference is available once GNSS is lost, so time
+error cannot be measured directly. Instead this test uses the DPLL's own
+self-reported holdover offset - a physics-based projection derived from its
+characterized oscillator model, not a measurement against a live reference -
+captured via the linuxptp-daemon's DPLL monitoring log.
+
+This test shares its collected dataset with the other holdover tests. It
+does not require the full configured holdover duration to produce a useful
+result (unlike `holdover-clock-class` and `holdover-time-error`): it simply
+reports whatever is observed, noting when the observation window ended
+before holdover was exited (so the reported holdover duration is a lower
+bound, not necessarily the full duration the clock could sustain holdover).
+
+The GNSS-loss event itself is not observable from the collected PTP data
+alone, so its timestamp is recorded by the test harness at the moment it
+induces the outage, and supplied to this test as a side-channel file
+alongside the usual DPLL monitoring samples.
+
+IMPORTANT: It is critical to note that the results of this test are only valid
+when both the test environment and the System Under Test (SUT) have been
+independently validated. While requirements on their acceptability are not
+defined here, it is noted that they include timestamping accuracy.
+
+== Goal
+
+Verify that the system exposes offset and holdover duration metrics during
+holdover, and report the observed drift rate, offset statistics and
+holdover duration for operators to judge against their own deployment
+requirements.
+
+== Scope
+
+* Verify the DPLL reports a holdover state (DPLL_HOLDOVER) at some point
+  after the GNSS-loss event
+* Report the observed holdover duration (time spent in the DPLL_HOLDOVER
+  state), noting whether the clock exited holdover within the observation
+  window or the window simply ended first
+* Report descriptive statistics (min/max/mean/stddev/variance) of the
+  DPLL's self-reported time error while in the DPLL_HOLDOVER state
+* Report the least-squares slope of that time error against elapsed time,
+  as an estimate of the oscillator's drift rate
+
+== Out of scope
+
+* Grading the reported metrics against any fixed numeric target - see
+  `holdover-time-error` and `holdover-in-spec-offset` for the KPI checks
+  that do
+* Independent validation of the test environment
+* Independent validation of the SUT
+* Provision SUT
+* The mechanism used to induce GNSS loss
+* How quickly the clock enters holdover (see `holdover-entry-time`)
+* The legality of clockClass state transitions (see `holdover-clock-class`)
+* Direct measurement of time error against an independent reference clock
+* Recovery time or time error after GNSS is restored
+
+== Acceptance criteria
+
+1. At least one DPLL_HOLDOVER sample is observed after the GNSS-loss event
+2. The observed holdover duration, offset statistics and drift rate are
+   reported in the test's analysis output
+
+== Test procedure
+
+1. Establish normal, locked conditions
+2. Begin capturing DPLL monitoring samples
+3. Induce GNSS loss and record the timestamp at which this was done
+4. Continue capturing samples
+5. Verify sampled data, together with the recorded GNSS-loss timestamp,
+   meets acceptance criteria, and report the observed metrics

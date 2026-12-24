@@ -1,0 +1,76 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= T-GM Holdover: Holdover clock class
+
+This test verifies a project-defined Key Performance Indicator (KPI) for the
+T-GM: that, once the local holdover budget is exhausted, the grandmaster
+correctly declares freerun rather than remaining falsely "in spec"
+indefinitely. Unlike the `sync/T-GM-KPI/*` suite, this test requires the test
+harness to intentionally degrade GNSS reception part way through data
+collection, so it cannot be run alongside those tests against the same
+collected dataset - they assume a continuous, uninterrupted locked window
+and would fail if run against data containing a deliberate GNSS outage.
+
+The GNSS-loss event itself is not observable from the collected PTP data
+alone, so its timestamp is recorded by the test harness at the moment it
+induces the outage, and supplied to this test as a side-channel file
+alongside the usual PMC GRANDMASTER_SETTINGS_NP samples.
+
+This test shares its collected dataset with `holdover-entry-time`, but
+requires a much longer observation window: the clock is only expected to
+reach freerun (248) once the holdover timeout configured in the SUT's
+`HardwareConfig` (`localHoldoverTimeout`, several hours by default) has
+elapsed, so the GNSS outage induced by the test harness must be held for at
+least that long for this test to produce a meaningful result.
+
+IMPORTANT: It is critical to note that the results of this test are only valid
+when both the test environment and the System Under Test (SUT) have been
+independently validated. While requirements on their acceptability are not
+defined here, it is noted that they include timestamping accuracy.
+
+== Goal
+
+Verify that, after GNSS reception is lost for long enough to exhaust the
+configured holdover budget, the grandmaster clockClass advertised in
+Announce messages (sampled via PMC GET GRANDMASTER_SETTINGS_NP) correctly
+progresses from holdover (7, or an out-of-spec holdover tier) to freerun
+(248), with no illegal state transitions along the way.
+
+== Scope
+
+* Verify the clock is locked (clockClass 6) immediately before the
+  GNSS-loss event
+* Verify every clockClass transition observed after the GNSS-loss event is
+  legal (reusing the same state machine used to validate T-BC behaviour)
+* Verify the clock eventually reports clockClass 248 (FREERUN) within the
+  observed window
+
+== Out of scope
+
+* Independent validation of the test environment
+* Independent validation of the SUT
+* Provision SUT
+* The mechanism used to induce GNSS loss
+* How quickly the clock enters holdover (see `holdover-entry-time`)
+* The specific holdover timeout/offset budget configured on the SUT
+* Holdover time error, or recovery time after GNSS is restored
+
+== Acceptance criteria
+
+1. The clock reports clockClass 6 (LOCKED) immediately before the
+   GNSS-loss event
+2. Every clockClass transition observed after the GNSS-loss event is legal
+3. The clock reports clockClass 248 (FREERUN) at some point within the
+   observed window
+
+== Test procedure
+
+1. Establish normal, locked conditions
+2. Begin capturing PMC GRANDMASTER_SETTINGS_NP samples
+3. Induce GNSS loss and record the timestamp at which this was done
+4. Continue capturing samples for at least the SUT's configured holdover
+   timeout, so the transition to freerun can be observed
+5. Verify sampled data, together with the recorded GNSS-loss timestamp,
+   meets acceptance criteria

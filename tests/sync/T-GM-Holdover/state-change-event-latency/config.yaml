@@ -1,0 +1,4 @@
+---
+display_name: "Verify cloud-event-proxy state-change event publish latency"
+parameters:
+  max-latency/ns: 1000000000
