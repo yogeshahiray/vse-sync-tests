@@ -1,0 +1,7 @@
+display_name: "PERF-TBC001-R4: Dynamic Time Error, Low-Pass Filtered (MTIE and TDEV)"
+parameters:
+  transient-period/s: 300
+  min-test-duration/s: 1000
+  # G.8273.2 Table 7-4 constant-temperature dTEL noise generation limits.
+  max-mtie/ns: 10
+  max-tdev/ns: 2

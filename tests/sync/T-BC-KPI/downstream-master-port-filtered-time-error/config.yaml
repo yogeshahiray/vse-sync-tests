@@ -1,0 +1,9 @@
+display_name: "PERF-TBC001-R2: Maximum Absolute Low-Pass Filtered Time Error (max|TEL|)"
+parameters:
+  transient-period/s: 300
+  min-test-duration/s: 1000
+  # G.8273.2 Table 7-2 max|TEL| limit; applies to Class D only (NOTE1). For a
+  # declared Class C, or where no class is declared, this value is unused
+  # for the verdict - the peak filtered time error is still reported as a
+  # baseline. See FilteredDownstreamTimeErrorAnalyzer.
+  max-time-error/ns: 5

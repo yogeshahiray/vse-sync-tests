@@ -1,0 +1,67 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= T-BC KPI: downstream master port constant time error (cTE)
+
+This test verifies a project-defined Key Performance Indicator (KPI) for the
+T-BC: the constant time error (cTE) generated at a downstream master port,
+measured independently of the SUT from the same capture as
+`downstream-master-port-time-error` (max|TE|). Per ITU-T G.8260, cTE is
+estimated as the arithmetic mean of the time error over the test window -
+unlike max|TE| (a peak-limit check on every sample) and max|TEL| (a
+low-pass filtered peak-limit check), this is a check on the average, signed
+offset of the whole window.
+
+IMPORTANT: It is critical to note that the results of this test are only valid
+when both the test environment and the System Under Test (SUT) have been
+independently validated. While requirements on their acceptability are not
+defined here, it is noted that they include timestamping accuracy.
+
+== Goal
+
+Verify that the mean time error over a 1000 second window at the downstream
+master port, captured externally under normal operating conditions, does
+not exceed +/-10ns (the G.8273.2 Class C constant time error limit).
+
+== Scope
+
+* Ignore samples in an initial transient window
+* Estimate cTE as the arithmetic mean of the time error over the test window
+* Verify |cTE| against the Class C limit
+
+== Out of scope
+
+* Independent validation of the test environment
+* Independent validation of the SUT
+* Provision of the SUT or the external measurement device
+* Tracking or reporting an asymmetry compensation record for the test
+  setup - this test reports the signed cTE so a consistent one-sided result
+  can be investigated, but does not itself attribute it to the SUT versus
+  the setup
+
+== Acceptance criteria
+
+1. The absolute value of the mean time error over the test window does not
+   exceed 10ns
+2. The monitoring `ptp4l` instance stays in its expected free-running state
+   for the test window
+3. The test window is at least 1000 seconds long
+
+== Reported results
+
+The analysis reports the signed cTE value, not only its magnitude: a
+consistent one-sided cTE is diagnostically significant, pointing at
+uncompensated asymmetry in the test setup as much as in the device under
+test, which an absolute value alone would hide. The window used (start
+timestamp and duration) is reported alongside it.
+
+== Test procedure
+
+1. Establish normal, locked conditions on the SUT
+2. On an external jumphost wired to the downstream port under test, run
+   `ptp4l` in free-running monitor mode for at least 1000 seconds (the same
+   capture used by `downstream-master-port-time-error`)
+3. Compute the arithmetic mean of the captured time error over the test
+   window
+4. Verify the result meets the acceptance criteria

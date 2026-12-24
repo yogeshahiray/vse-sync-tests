@@ -1,0 +1,62 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= T-GM KPI: downstream master port time error (PRTC-B)
+
+This test verifies a project-defined Key Performance Indicator (KPI) for the
+T-GM: the constant time error (cTE) of a downstream master port, as measured
+independently of the SUT. This cannot be verified from within the SUT
+itself, so it requires an external measurement device (a jumphost) wired to
+the port under test, running `ptp4l` in free-running monitor mode: it
+observes the port's PTP traffic and computes the offset without
+disciplining its own clock, so the raw offset it measures is the port's
+actual time error rather than a self-reported value. Unlike the G.8272
+time-error-in-locked-mode tests, this target is a flat KPI value matching
+the G.8272 PRTC-B time error limit, not a percentage of an ITU-T accuracy
+budget.
+
+IMPORTANT: It is critical to note that the results of this test are only valid
+when both the test environment and the System Under Test (SUT) have been
+independently validated. While requirements on their acceptability are not
+defined here, it is noted that they include timestamping accuracy.
+
+== Goal
+
+Verify that the unfiltered downstream master port time error, captured
+externally under normal operating conditions, is not greater than 40ns.
+
+== Scope
+
+* Ignore samples in an initial transient window
+* Verify samples in the test window
+
+== Out of scope
+
+* Independent validation of the test environment
+* Independent validation of the SUT
+* Provision of the SUT or the external measurement device
+
+== Acceptance criteria
+
+1. All samples in the test window have an unfiltered time error of less
+   than 40ns
+2. The monitoring `ptp4l` instance stays in its expected free-running state
+   for the test window
+3. The test window is at least 1000 seconds long
+
+== Reported results
+
+In addition to the pass/fail verdict, the analysis reports the peak absolute
+time error observed and the timestamp at which it occurred, alongside the
+configured measurement uncertainty (U) of the external measurement setup. U
+is reported for context only; it is not combined into the 40ns threshold
+above. The configured U is a placeholder until a value is characterized for
+the actual measurement setup in use.
+
+== Test procedure
+
+1. Establish normal, locked conditions on the SUT
+2. On an external jumphost wired to the downstream port under test, run
+   `ptp4l` in free-running monitor mode for at least 1000 seconds
+3. Verify the captured log data meets acceptance criteria

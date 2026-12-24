@@ -1,0 +1,90 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= T-BC KPI: downstream master port relative constant time error (cTER)
+
+This test verifies a project-defined Key Performance Indicator (KPI) for the
+T-BC: the constant time error (cTE) of one downstream PTP output port
+relative to another (cTER), measured independently of the SUT. Unlike the
+other tests in this KPI family, which each judge one port in isolation,
+this one needs every port's capture at once, taken simultaneously so the
+comparison is genuinely relative: sequential per-port measurements do not
+measure a relative quantity and are not acceptable here.
+
+The jumphost's per-port free-running `ptp4l` monitor instances already run
+concurrently against every configured downstream port (see
+`capture_downstream_time_error()` in `cmd/e2e.sh`), all timestamped against
+the same jumphost clock - this is what this test relies on to satisfy the
+"simultaneous, one time base" requirement, without needing a dedicated
+multi-channel analyser.
+
+IMPORTANT: It is critical to note that the results of this test are only valid
+when both the test environment and the System Under Test (SUT) have been
+independently validated. While requirements on their acceptability are not
+defined here, it is noted that they include timestamping accuracy.
+
+IMPORTANT: This is the KPI in this family most easily invalidated by the
+test setup itself: uncalibrated differences in cable length or port latency
+between measurement channels appear directly as cTER, and a few metres of
+difference is comparable to the whole 12ns budget. This test has no way to
+distinguish a genuine cTER finding in the SUT from an uncalibrated test
+setup - see "Out of scope" below.
+
+== Goal
+
+Verify that, over a 1000 second window, the difference between any two PTP
+output ports' constant time error (cTE) does not exceed 12ns (G.8273.2
+Class C).
+
+== Scope
+
+* Ignore samples in an initial transient window, independently per port
+* Estimate cTE per port as the arithmetic mean of its time error over the
+  test window, exactly as `downstream-master-port-constant-time-error` (R3)
+  does for a single port
+* Compute the difference for every port pair and verify the worst pair
+  against the Class C limit
+
+== Out of scope
+
+* Independent validation of the test environment
+* Independent validation of the SUT
+* Provision of the SUT or the external measurement device
+* 1PPS output ports: the equivalent requirement across 1PPS ports needs a
+  multi-channel time-interval analyser with its own time base, which this
+  harness has no hardware to drive. This test covers PTP output ports only.
+* Tracking or compensating per-port asymmetry (cable length, port latency)
+  in the test setup itself - this test reports the signed per-port cTE
+  values so a cTER finding can be investigated against the setup, but does
+  not itself attribute it to the SUT versus uncalibrated measurement
+  channels
+
+== Acceptance criteria
+
+1. The difference in cTE between every pair of PTP output ports does not
+   exceed 12ns
+2. Every port's monitoring `ptp4l` instance stays in its expected
+   free-running state for the test window
+3. Every port's test window is at least 1000 seconds long
+
+A port with no data, or whose window doesn't meet the duration
+requirements, fails (or is inconclusive, where no data was collected at
+all) by name, rather than silently excluding it from the comparison.
+
+== Reported results
+
+The analysis reports the per-port cTE values, the worst pair (the two ports
+whose cTE differs most), and that pair's cTER value.
+
+== Test procedure
+
+1. Establish normal, locked conditions on a multi-port T-BC
+2. On an external jumphost wired to every PTP output port under test, run
+   `ptp4l` in free-running monitor mode simultaneously on every port, for
+   at least 1000 seconds (the same captures used by
+   `downstream-master-port-time-error`)
+3. Compute the arithmetic mean of each port's captured time error over the
+   test window
+4. Compute the difference for every port pair and verify the worst pair
+   meets the acceptance criteria

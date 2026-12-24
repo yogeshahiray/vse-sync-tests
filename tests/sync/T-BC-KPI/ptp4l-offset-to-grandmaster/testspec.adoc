@@ -1,0 +1,45 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= T-BC KPI: ptp4l offset to grandmaster
+
+This test verifies a project-defined Key Performance Indicator (KPI) for the
+T-BC: the steady-state offset reported by the boundary clock's upstream
+`ptp4l` slave port (NAC clock domain) relative to its grandmaster. Unlike the
+G.8273.2 time-error-in-locked-mode tests, this target is a flat KPI value,
+not a percentage of an ITU-T G.8273.2 Class-C accuracy budget.
+
+IMPORTANT: It is critical to note that the results of this test are only valid
+when both the test environment and the System Under Test (SUT) have been
+independently validated. While requirements on their acceptability are not
+defined here, it is noted that they include timestamping accuracy.
+
+== Goal
+
+Verify that the unfiltered `ptp4l` slave-port offset to the grandmaster under
+normal, locked operating conditions is not greater than 100ns.
+
+== Scope
+
+* Ignore samples in an initial transient window
+* Verify samples in the test window
+
+== Out of scope
+
+* Independent validation of the test environment
+* Independent validation of the SUT
+* Provision SUT
+
+== Acceptance criteria
+
+1. All samples in the test window have an unfiltered slave-port offset to
+   the grandmaster of less than 100ns
+2. `ptp4l`'s upstream slave port is in a locked state for the test window
+3. The test window is at least 1000 seconds long
+
+== Test procedure
+
+1. Establish normal, locked conditions
+2. Capture at least 1000 seconds of `ptp4l` log data
+3. Verify log data meets acceptance criteria

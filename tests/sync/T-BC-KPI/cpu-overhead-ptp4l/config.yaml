@@ -1,0 +1,7 @@
+---
+display_name: "Verify ptp4l CPU overhead meets steady-state KPI target"
+parameters:
+  max-cpu/millicpu: 20
+  min-interval/s: 30
+  transient-period/s: 300
+  min-test-duration/s: 1000

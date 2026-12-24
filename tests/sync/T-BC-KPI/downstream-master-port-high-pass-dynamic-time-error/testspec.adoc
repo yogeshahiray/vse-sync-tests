@@ -1,0 +1,70 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= T-BC KPI: downstream master port high-pass filtered dynamic time error (dTEH)
+
+This test verifies a project-defined Key Performance Indicator (KPI) for the
+T-BC: the high-pass filtered dynamic time error (dTEH) peak-to-peak
+amplitude of a downstream master port, measured independently of the SUT
+from the same capture as `downstream-master-port-time-error` (max|TE|). The
+dTEH sequence is obtained with the high-pass filter complementary to the
+0.1Hz low-pass filter used by `downstream-master-port-filtered-time-error`
+(max|TEL|) and `downstream-master-port-dynamic-time-error` (MTIE/TDEV of
+dTEL): the raw time error minus its own low-pass filtered version. This
+cancels both the constant time error (cTE, a DC component that a low-pass
+filter passes through unchanged) and the slow-moving dTEL content, leaving
+the fast dTEH residual.
+
+IMPORTANT: It is critical to note that the results of this test are only valid
+when both the test environment and the System Under Test (SUT) have been
+independently validated. While requirements on their acceptability are not
+defined here, it is noted that they include timestamping accuracy.
+
+== Goal
+
+Verify that the peak-to-peak amplitude of the high-pass filtered dynamic
+time error (dTEH), over a 1000 second observation window, does not exceed
+30ns (G.8273.2 Class C).
+
+The requirement is on peak-to-peak amplitude (max - min of the dTEH
+sequence), not peak absolute value: asserting max|dTEH| instead is roughly
+twice as strict for a symmetric signal, and would fail conforming hardware.
+
+== Scope
+
+* Ignore samples in an initial transient window
+* Apply the high-pass filter complementary to the 0.1Hz low-pass filter to
+  obtain the dTEH sequence
+* Verify the peak-to-peak amplitude of dTEH over the test window
+
+== Out of scope
+
+* Independent validation of the test environment
+* Independent validation of the SUT
+* Provision of the SUT or the external measurement device
+
+== Acceptance criteria
+
+1. The peak-to-peak amplitude of the dTEH sequence over the test window
+   does not exceed 30ns
+2. The monitoring `ptp4l` instance stays in its expected free-running state
+   for the test window
+3. The test window is at least 1000 seconds long
+
+== Reported results
+
+The analysis reports the peak-to-peak value asserted against, full
+statistics of the dTEH sequence, the window used (start timestamp and
+duration), and the filter applied.
+
+== Test procedure
+
+1. Establish normal, locked conditions on the SUT
+2. On an external jumphost wired to the downstream port under test, run
+   `ptp4l` in free-running monitor mode for at least 1000 seconds (the same
+   capture used by `downstream-master-port-time-error`)
+3. Apply the high-pass filter complementary to the 0.1Hz low-pass filter to
+   the captured time error sequence
+4. Verify the peak-to-peak amplitude of the result meets the acceptance
+   criteria

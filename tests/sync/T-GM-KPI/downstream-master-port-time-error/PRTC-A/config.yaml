@@ -1,0 +1,11 @@
+display_name: "Verify downstream master port time error meets PRTC-A steady-state KPI target"
+parameters:
+  transient-period/s: 300
+  min-test-duration/s: 1000
+  max-time-error/ns: 100
+  # Stated measurement uncertainty (U) of the external measurement setup
+  # (jumphost capture plus PHC timestamping), reported alongside the peak
+  # time error for context. Override with the value actually characterized
+  # for your test environment - this default is a placeholder, not a
+  # validated figure. It is not combined into the pass/fail threshold above.
+  measurement-uncertainty/ns: 50

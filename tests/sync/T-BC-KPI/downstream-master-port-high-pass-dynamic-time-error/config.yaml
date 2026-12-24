@@ -1,0 +1,6 @@
+display_name: "PERF-TBC001-R5: Dynamic Time Error, High-Pass Filtered (dTEH)"
+parameters:
+  transient-period/s: 300
+  min-test-duration/s: 1000
+  # G.8273.2 Class C dTEH peak-to-peak limit.
+  max-dteh-peak-to-peak/ns: 30

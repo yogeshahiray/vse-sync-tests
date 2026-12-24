@@ -1,0 +1,91 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= T-BC KPI: downstream master port filtered time error (max|TEL|)
+
+This test verifies a project-defined Key Performance Indicator (KPI) for the
+T-BC: the low-pass filtered time error (max|TEL|) of a downstream master
+port, measured independently of the SUT from the same capture as
+`downstream-master-port-time-error` (max|TE|, unfiltered). A first-order
+low-pass filter of 0.1Hz bandwidth is applied to the captured time error
+sequence, matching the filter G.8273.2 defines for max|TEL|: max|TE|
+includes both the constant time error (cTE) of R3 and the dynamic time
+error (dTE) of R4/R5, while max|TEL| isolates the low-frequency (cTE-like)
+component by filtering out the faster dTE content.
+
+IMPORTANT: It is critical to note that the results of this test are only valid
+when both the test environment and the System Under Test (SUT) have been
+independently validated. While requirements on their acceptability are not
+defined here, it is noted that they include timestamping accuracy.
+
+== Goal
+
+Verify that the low-pass filtered downstream master port time error,
+captured externally under normal operating conditions, is not greater than
+5ns - but only for a T-BC declared to meet compliance Class D. G.8273.2
+Table 7-2 specifies max|TEL| <= 5ns for Class D only (NOTE1); every other
+requirement in this KPI family - max|TE|'s 30ns, the ±10ns offset
+requirement, and others - is for Class C. Applying the Class D limit to a
+Class C device would fail conforming hardware, so this test's verdict
+depends on which class the T-BC is actually declared to meet.
+
+== Scope
+
+* Ignore samples in an initial transient window
+* Apply a first-order, 0.1Hz low-pass filter to the time error sequence
+* Determine the T-BC's declared compliance class and apply the
+  corresponding verdict rule
+* Verify samples in the test window, when the declared class makes that
+  possible
+
+== Out of scope
+
+* Independent validation of the test environment
+* Independent validation of the SUT
+* Provision of the SUT or the external measurement device
+* Determining the declared compliance class from anything other than the
+  applied PtpConfig (or a campaign-setup fallback where no cluster is
+  present) - this test does not infer or default the class itself
+
+== Acceptance criteria
+
+The verdict depends on the declared compliance class, read from the applied
+PtpConfig's `ptpSettings.complianceClass` (falling back to a campaign-setup
+value where no cluster is present) and recorded alongside the result,
+together with the filter implementation and bandwidth used:
+
+1. *Class D*: all samples in the test window have a low-pass filtered time
+   error of less than 5ns. This is the Table 7-2 limit for Class D and is a
+   pass/fail requirement.
+2. *Class C*: the peak filtered time error is reported as a baseline only.
+   No verdict is given - the Class D limit does not apply to Class C, and
+   failing a Class C device against it would fail conforming hardware.
+3. *Class not declared*: the peak filtered time error is reported as a
+   baseline, and the run is marked inconclusive for this requirement,
+   stating that the class was undeclared. Neither class is assumed by
+   default.
+4. In all three cases, the monitoring `ptp4l` instance stays in its expected
+   free-running state for the test window
+5. In all three cases, the test window is at least 1000 seconds long
+
+== Reported results
+
+In addition to the pass/fail/inconclusive verdict, the analysis reports the
+peak absolute filtered time error observed and the timestamp at which it
+occurred, the filter implementation and bandwidth applied, the declared
+compliance class (or "undeclared"), and the verdict rule applied for that
+class.
+
+== Test procedure
+
+1. Establish normal, locked conditions on the SUT
+2. On an external jumphost wired to the downstream port under test, run
+   `ptp4l` in free-running monitor mode for at least 1000 seconds (the same
+   capture used by `downstream-master-port-time-error`)
+3. Determine the T-BC's declared compliance class from the applied
+   PtpConfig, or a campaign-setup fallback where no cluster is present
+4. Apply a first-order, 0.1Hz low-pass filter to the captured time error
+   sequence
+5. Verify the filtered data meets the acceptance criteria for the declared
+   class

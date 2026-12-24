@@ -1,0 +1,6 @@
+display_name: "PERF-TBC001-R3: Constant Time Error (cTE) Generation"
+parameters:
+  transient-period/s: 300
+  min-test-duration/s: 1000
+  # G.8273.2 Class C constant time error limit (+/-10ns).
+  max-cte/ns: 10

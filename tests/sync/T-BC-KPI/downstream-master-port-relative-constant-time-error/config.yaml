@@ -1,0 +1,7 @@
+display_name: "PERF-TBC001-R6: Relative Constant Time Error (cTER) - Class C"
+parameters:
+  transient-period/s: 300
+  min-test-duration/s: 1000
+  # G.8273.2 Class C relative constant time error limit between any two PTP
+  # output ports (1PPS pairs are out of scope - see testspec.adoc).
+  max-cter/ns: 12

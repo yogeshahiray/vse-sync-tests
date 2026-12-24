@@ -1,0 +1,7 @@
+display_name: "PERF-TBC001-R7: Relative Dynamic Time Error, Low-Pass Filtered (dTERL) - Class C"
+parameters:
+  transient-period/s: 300
+  min-test-duration/s: 1000
+  # G.8273.2 Class C relative dTERL (MTIE) limit between any two PTP output
+  # ports (1PPS pairs are out of scope - see testspec.adoc).
+  max-mtie/ns: 14

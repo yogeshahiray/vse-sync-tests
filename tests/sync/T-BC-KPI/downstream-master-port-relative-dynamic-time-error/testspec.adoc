@@ -1,0 +1,105 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= T-BC KPI: downstream master port relative dynamic time error, low-pass filtered (dTERL)
+
+This test verifies a project-defined Key Performance Indicator (KPI) for the
+T-BC: the dynamic time error of one downstream PTP output port relative to
+another, low-pass filtered (dTERL), measured independently of the SUT. Like
+`downstream-master-port-relative-constant-time-error` (cTER), this test
+needs every port's capture at once, taken simultaneously so the comparison
+is genuinely relative: sequential per-port measurements do not measure a
+relative quantity and are not acceptable here.
+
+The jumphost's per-port free-running `ptp4l` monitor instances already run
+concurrently against every configured downstream port (see
+`capture_downstream_time_error()` in `cmd/e2e.sh`), all timestamped against
+the same jumphost clock - this is what this test relies on to satisfy the
+"simultaneous, one time base" requirement, without needing a dedicated
+multi-channel analyser.
+
+For each port pair, the difference between their time error sequences is
+formed first, and only then passed through the same first-order, 0.1Hz
+low-pass filter used by `downstream-master-port-filtered-time-error`
+(max|TEL|) and `downstream-master-port-dynamic-time-error` (MTIE/TDEV),
+before computing MTIE on the filtered difference.
+
+IMPORTANT: It is critical to note that the results of this test are only valid
+when both the test environment and the System Under Test (SUT) have been
+independently validated. While requirements on their acceptability are not
+defined here, it is noted that they include timestamping accuracy.
+
+IMPORTANT: This test requires the capture to have been taken under constant
+temperature (within +/-1K). That precondition is a property of the physical
+test campaign, not of the captured PTP data, so it cannot be verified by
+this test itself - this harness has no ambient temperature capture.
+
+IMPORTANT: A constant per-port offset (cTE) cancels in the difference
+sequence before any filtering happens, so this test is independent of
+`downstream-master-port-relative-constant-time-error` (cTER): a cTER
+failure there does not by itself imply a failure here, and the two
+requirements are reported separately.
+
+== Goal
+
+Verify that, over observation intervals (tau) from 1 second up to 1000
+seconds, the low-pass filtered relative dynamic time error (dTERL, i.e. the
+MTIE of the filtered difference sequence) between any two PTP output ports
+does not exceed 14ns at any tau evaluated (G.8273.2 Class C).
+
+== Scope
+
+* Ignore samples in an initial transient window, independently per port
+* Form the difference sequence for every port pair
+* Apply a first-order, 0.1Hz low-pass filter to each difference sequence
+* Compute MTIE(tau) of each filtered difference for tau from 1s up to
+  1000s, and verify every tau evaluated, for every pair, against the 14ns
+  limit
+* Report the worst pair and the tau at which it is worst, alongside a
+  per-pair peak MTIE breakdown
+
+== Out of scope
+
+* Independent validation of the test environment
+* Independent validation of the SUT
+* Provision of the SUT or the external measurement device
+* Verifying the constant-temperature (+/-1K) precondition - this harness
+  has no ambient temperature capture
+* 1PPS output ports: the equivalent requirement across 1PPS ports needs a
+  multi-channel time-interval analyser with its own time base, which this
+  harness has no hardware to drive. This test covers PTP output ports only.
+
+== Acceptance criteria
+
+1. The MTIE of the low-pass filtered difference between every pair of PTP
+   output ports does not exceed 14ns at any tau evaluated (1s up to 1000s)
+2. Every port's monitoring `ptp4l` instance stays in its expected
+   free-running state for the test window
+3. Every port's test window is at least 1000 seconds long
+
+A port with no data, or whose window doesn't meet the duration
+requirements, fails (or is inconclusive, where no data was collected at
+all) by name, rather than silently excluding it from the comparison. A
+pair with no tau short enough to evaluate is reported as inconclusive for
+this requirement.
+
+== Reported results
+
+The analysis reports the filter implementation and bandwidth applied, a
+per-pair peak MTIE breakdown, and the worst pair with its peak MTIE value
+and the tau at which it occurs.
+
+== Test procedure
+
+1. Establish normal, locked conditions on a multi-port T-BC, under constant
+   ambient temperature (within +/-1K)
+2. On an external jumphost wired to every PTP output port under test, run
+   `ptp4l` in free-running monitor mode simultaneously on every port, for
+   at least 1000 seconds (the same captures used by
+   `downstream-master-port-time-error` and
+   `downstream-master-port-relative-constant-time-error`)
+3. Form the time error difference sequence for every port pair
+4. Apply a first-order, 0.1Hz low-pass filter to each difference sequence
+5. Compute MTIE over tau from 1s up to 1000s for every pair and verify the
+   worst pair meets the acceptance criteria

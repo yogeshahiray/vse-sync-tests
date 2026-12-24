@@ -1,0 +1,97 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= T-BC KPI: downstream master port dynamic time error, low-pass filtered (MTIE and TDEV)
+
+This test verifies a project-defined Key Performance Indicator (KPI) for the
+T-BC: the constant-temperature dynamic time error noise generation limits of
+a downstream master port, measured independently of the SUT from the same
+capture as `downstream-master-port-time-error` (max|TE|). The captured time
+error sequence is passed through the same first-order, 0.1Hz low-pass
+filter used by `downstream-master-port-filtered-time-error` (max|TEL|),
+giving the dTEL sequence, over which both Maximum Time Interval Error
+(MTIE) and Time Deviation (TDEV) are computed and checked against the
+G.8273.2 Table 7-4 constant-temperature masks.
+
+IMPORTANT: It is critical to note that the results of this test are only valid
+when both the test environment and the System Under Test (SUT) have been
+independently validated. While requirements on their acceptability are not
+defined here, it is noted that they include timestamping accuracy.
+
+IMPORTANT: This test requires the capture to have been taken under constant
+temperature (within +/-1K), with the temperature profile recorded per M3.
+That precondition is a property of the physical test campaign, not of the
+captured PTP data, so it cannot be verified by this test itself - this
+harness has no ambient temperature capture.
+
+== Goal
+
+Verify that, over observation intervals (tau) from 1 second up to 1000
+seconds, the low-pass filtered dynamic time error (dTEL) at the downstream
+master port does not exceed an MTIE of 10ns or a TDEV of 2ns at any tau
+evaluated.
+
+G.8273.2 Table 7-4 gives these limits over a 1000s window for
+constant-temperature testing. Table 7-6 gives a separate 10ns limit over a
+10,000s window for variable-temperature testing, which is out of scope
+(specification section 15, NOTE3) and must not be conflated with this test:
+evaluating tau beyond 1000s here would test neither mask - it is a longer
+window than the applicable requirement and a different thermal condition
+than the one it would satisfy.
+
+== Scope
+
+* Ignore samples in an initial transient window
+* Apply a first-order, 0.1Hz low-pass filter to the time error sequence to
+  obtain dTEL
+* Compute MTIE(tau) for tau from 1s up to 1000s and verify every tau
+  evaluated against the 10ns limit
+* Compute TDEV(tau) for tau from 1s up to 1000s, restricted to tau where the
+  capture is at least 12*tau long (the run length TDEV's confidence
+  interval needs), and verify every tau evaluated against the 2ns limit
+* Report the longest tau actually evaluated for TDEV, and do not report
+  coverage of the mask beyond it
+
+== Out of scope
+
+* Independent validation of the test environment
+* Independent validation of the SUT
+* Provision of the SUT or the external measurement device
+* Verifying the constant-temperature (+/-1K) precondition, or recording the
+  temperature profile - this harness has no ambient temperature capture
+* The variable-temperature Table 7-6 mask (10ns over 10,000s)
+
+== Acceptance criteria
+
+1. MTIE does not exceed 10ns at any tau evaluated (1s up to 1000s)
+2. TDEV does not exceed 2ns at any tau evaluated (1s up to whichever is
+   smaller of 1000s or capture-duration/12)
+3. The monitoring `ptp4l` instance stays in its expected free-running state
+   for the test window
+4. The test window is at least 1000 seconds long
+
+A capture too short to evaluate TDEV at any tau (under 12 seconds, after the
+transient period) is reported as inconclusive for this requirement rather
+than passed or failed.
+
+== Reported results
+
+The analysis reports MTIE and TDEV statistics (both in ns), the longest tau
+actually evaluated for each, and the filter implementation and bandwidth
+applied. A result failing either mask is reported as a single failure for
+this test (`"unacceptable mtie"` or `"unacceptable tdev"`), since both
+metrics are part of the same dTEL noise generation requirement.
+
+== Test procedure
+
+1. Establish normal, locked conditions on the SUT, under constant ambient
+   temperature (within +/-1K), recording the temperature profile per M3
+2. On an external jumphost wired to the downstream port under test, run
+   `ptp4l` in free-running monitor mode for at least 1000 seconds (the same
+   capture used by `downstream-master-port-time-error`)
+3. Apply a first-order, 0.1Hz low-pass filter to the captured time error
+   sequence
+4. Compute MTIE and TDEV over tau from 1s up to 1000s (TDEV further
+   restricted by the 12*tau run-length requirement)
+5. Verify the results meet the acceptance criteria

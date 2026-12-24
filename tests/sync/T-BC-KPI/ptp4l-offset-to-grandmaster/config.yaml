@@ -1,0 +1,5 @@
+display_name: "Verify ptp4l slave-port offset meets steady-state KPI target"
+parameters:
+  transient-period/s: 300
+  min-test-duration/s: 1000
+  max-time-error/ns: 100
