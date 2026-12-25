@@ -39,6 +39,7 @@ MANIFEST
 # Installer logs
 pip-log.txt
 pip-delete-this-directory.txt
+soak_test_poll_log.txt
 
 # Unit test / coverage reports
 htmlcov/
@@ -204,3 +205,7 @@ collection_tools/collection_tools
 
 # Test run output data
 data/
+
+# Other stuff
+soak_test.py
+.claude/
