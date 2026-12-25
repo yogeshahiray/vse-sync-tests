@@ -321,6 +321,23 @@ the SUT - this harness has no such hardware. This test judges the SUT's
 response from data already collected; see its testspec.adoc for the full
 scope and gap.
 
+#### T-BC network rearrangement transient baseline
+
+`tests/sync/T-BC-KPI/rearrangement-transient` reports a baseline (not a
+pass/fail verdict - PERF-TBC004-R1's requirement is FFS in G.8273.2) for
+the T-BC/T-TSC's transient response whenever its BMCA (re)selects a best
+master clock, whether from an upstream switchover or the relock this
+harness's own holdover/port-failover tests already induce. It requires a
+jumphost (unlike noise-tolerance, its downstream capture is not optional),
+and reports the downstream port's time-error excursion, the time to settle
+back within PERF-TBC001-R1's 30 ns Class C limit, and the SUT's own
+servo-state timeline across the event.
+
+IMPORTANT: Measuring the 1PPS output's excursion, and independently
+calibrating the PTP output excursion measurement against a traceable time
+reference, both need hardware this harness does not have; see its
+testspec.adoc for the full scope and gap.
+
 #### T-BC holdover tests
 
 `tests/sync/T-BC-Holdover/` verifies T-BC behaviour after losing its

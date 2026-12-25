@@ -7,8 +7,10 @@ from os.path import join as joinpath
 from os.path import dirname
 
 from nose2.tools import params
+from pandas import DataFrame
 
 from vse_sync_pp.analyzers.analyzer import (
+    Analyzer,
     Config,
     CollectionIsClosed,
     calculate_limit,
@@ -231,3 +233,71 @@ class TestOutOfRange(TestCase):
     def test_in_range_fail(self):
         self.assertTrue(
             out_of_range([1000], [10], self.accuracy, 100))
+
+
+class TestCheckMissingSamples(TestCase):
+    """Test cases for vse_sync_pp.analyzers.analyzer.Analyzer._check_missing_samples"""
+
+    @staticmethod
+    def _frame(rows, columns):
+        return DataFrame.from_records(rows, columns=columns)
+
+    def test_single_interface_uniform_cadence_passes(self):
+        """A single interface's own uniform sample cadence is not flagged"""
+        data = self._frame(
+            [(i, 'eth0') for i in range(10)], ('timestamp', 'interface'))
+        self.assertEqual(
+            Analyzer._check_missing_samples(data, True, None), (True, None))
+
+    def test_single_interface_gap_fails(self):
+        """A real gap in a single interface's own cadence is flagged"""
+        rows = [(i, 'eth0') for i in range(10)]
+        rows[5] = (rows[5][0] + 100, 'eth0')
+        data = self._frame(rows, ('timestamp', 'interface'))
+        self.assertEqual(
+            Analyzer._check_missing_samples(data, True, None),
+            (False, "missing test samples"))
+
+    def test_merged_interfaces_at_same_instant_passes(self):
+        """Two interfaces logging at the same instant every cadence, merged
+        into one series, is not a missing-sample gap - this is the
+        DPLL-to-PHC pattern: every real sample instant produces one row per
+        interface, so the merged series alternates a near-zero gap (between
+        interfaces) and the real sample interval (between instants)"""
+        rows = []
+        for i in range(10):
+            rows.append((i, 'enp108s0f0np0'))
+            rows.append((i, 'enp110s0f0np0'))
+        data = self._frame(rows, ('timestamp', 'interface'))
+        self.assertEqual(
+            Analyzer._check_missing_samples(data, True, None), (True, None))
+
+    def test_merged_interfaces_real_gap_fails(self):
+        """A genuine gap on one interface still fails, even when merged with
+        another interface's unaffected series"""
+        rows = []
+        for i in range(10):
+            rows.append((i, 'enp108s0f0np0'))
+            rows.append((i, 'enp110s0f0np0'))
+        rows = [
+            (ts + 100, iface) if (iface == 'enp108s0f0np0' and ts >= 5) else (ts, iface)
+            for (ts, iface) in rows
+        ]
+        data = self._frame(rows, ('timestamp', 'interface'))
+        self.assertEqual(
+            Analyzer._check_missing_samples(data, True, None),
+            (False, "missing test samples"))
+
+    def test_no_interface_column_falls_back_to_whole_series(self):
+        """Without an 'interface' column, the whole series is checked as one
+        group, matching the original single-source behaviour"""
+        data = self._frame([(i,) for i in range(10)], ('timestamp',))
+        self.assertEqual(
+            Analyzer._check_missing_samples(data, True, None), (True, None))
+
+    def test_existing_reason_is_not_overridden(self):
+        """An existing failure reason short-circuits the cadence check"""
+        data = self._frame([(i, 'eth0') for i in range(10)], ('timestamp', 'interface'))
+        self.assertEqual(
+            Analyzer._check_missing_samples(data, False, "unacceptable time error"),
+            (False, "unacceptable time error"))

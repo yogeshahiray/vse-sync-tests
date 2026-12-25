@@ -1,0 +1,96 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= T-BC KPI: Transfer characteristic (PERF-TBC003-R1/R2)
+
+This test verifies two project-defined Key Performance Indicators (KPIs)
+for the T-BC/T-TSC, both derived from the same swept-tone measurement of
+its closed-loop response to sinusoidal time error applied at the PTP
+input:
+
+* *PERF-TBC003-R1: Transfer bandwidth* - the −3 dB point of that response
+  falls between 0.05 Hz and 0.1 Hz
+* *PERF-TBC003-R2: Passband gain* - well inside the passband (below the
+  bandwidth), the gain is less than 0.1 dB (1.1%)
+
+IMPORTANT: Neither requirement is implemented. Unlike the other KPIs in
+this test family, there is no data this harness already collects that can
+stand in as a proxy for either: the deliverable itself is measured
+input/output amplitude at swept frequencies, and no part of that can be
+produced without the hardware described below. This specification exists
+for traceability only.
+
+== Goal
+
+Verify that, when sinusoidal time error is applied at the PTP input across
+a frequency grid bracketing 0.05-0.1 Hz (R1) and at a point well inside the
+passband below that (R2), the T-BC/T-TSC's measured gain meets both
+requirements: a fitted closed-loop −3 dB bandwidth within 0.05-0.1 Hz
+(R1), and a passband gain below 0.1 dB (1.1%) (R2).
+
+== Scope
+
+Nothing in this harness currently implements any part of either
+requirement.
+
+== Out of scope
+
+* Generating sinusoidal time error at the PTP input, swept across a
+  frequency grid (R1) or held at a single passband frequency (R2) - this
+  needs a swept-tone phase modulation source, which this harness has no
+  hardware to drive
+* Measuring the input amplitude at each test frequency - both
+  requirements explicitly require this be independently measured, not
+  taken from the generator's commanded setting, which needs a calibrated
+  measurement instrument this harness does not have
+* Measuring the output amplitude at each test frequency and computing
+  gain - possible in principle from the SUT's own output time-error
+  capture (which this harness already collects for other tests) via a
+  sine-fit or spectral estimate at the known test frequency, but this was
+  not built because it is useless without the matching calibrated input
+  amplitude above: gain cannot be computed from one side alone, and no
+  other requirement in this family can make use of a gain-fitting
+  algorithm on its own
+* Fitting the transfer characteristic and interpolating the −3 dB
+  bandwidth (R1), or computing the passband gain and its uncertainty (R2)
+* Determining whether the frequency grid used is fine enough to resolve
+  the bandwidth to better than the 0.05-0.1 Hz window (R1), or whether the
+  analyser's amplitude uncertainty is small enough relative to the 1.1%
+  limit to resolve a pass from a fail rather than report inconclusive (R2)
+* Validation of the test environment or the SUT, and provision of the SUT
+  or the external measurement device(s)
+
+== Acceptance criteria
+
+Not applicable - no implementation exists to evaluate either requirement.
+
+== Reported results
+
+Not applicable - no implementation exists to produce a result for either
+requirement.
+
+== Test procedure
+
+Not automated by this harness. The tests as specified require:
+
+1. Establish the T-BC/T-TSC in Locked state
+2. Using a swept-tone phase modulation source at the PTP input, apply
+   sinusoidal time error at a set of frequencies bracketing 0.05-0.1 Hz
+   (R1), with enough points either side of that region to locate the
+   −3 dB point by interpolation, plus at least one point well inside the
+   passband below the bandwidth (R2)
+3. At each frequency, dwell for at least ten periods after the servo has
+   settled, discarding the settling transient
+4. Independently measure both the input and output amplitude at each
+   frequency with a calibrated analyser, recording its amplitude
+   uncertainty
+5. Compute the gain at each frequency; fit the transfer characteristic and
+   verify the −3 dB bandwidth falls between 0.05 Hz and 0.1 Hz (R1); at the
+   passband point, verify the gain is below 0.1 dB (1.1%) (R2)
+6. Report the frequency grid, the dwell per point, the fitted bandwidth
+   and its uncertainty (R1), and the passband gain and the analyser's
+   amplitude uncertainty (R2); either result is inconclusive, rather than
+   a pass, if the measurement cannot resolve a result within its target
+   window - the frequency grid is too coarse for R1, or the amplitude
+   uncertainty is comparable to the 1.1% limit for R2

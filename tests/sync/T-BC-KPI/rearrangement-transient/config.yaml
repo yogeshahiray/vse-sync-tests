@@ -1,0 +1,6 @@
+display_name: "PERF-TBC004-R1: PTP Network Rearrangement Transient (Class C)"
+parameters:
+  # Same steady-state max|TE| limit as PERF-TBC001-R1 (G.8273.2 Class C).
+  # Used here only to report the settling time back within it, not as a
+  # pass/fail threshold - this requirement is FFS; see testspec.adoc.
+  max-time-error/ns: 30

@@ -147,9 +147,25 @@ class Analyzer():
 
     @staticmethod
     def _check_missing_samples(data, result, reason):
+        """Check `data`'s sample cadence is uniform, per interface.
+
+        A series combining more than one interface (e.g. a boundary
+        clock's DPLL-to-PHC series, which merges every DPLL-bearing
+        interface into one analysis) legitimately has two distinct
+        timestamp gaps throughout - near-zero between interfaces logging
+        at the same instant, and the real sample interval between
+        instants - without any sample actually missing. Checking cadence
+        within each interface's own rows, rather than across the raw
+        merged sequence, avoids flagging that as a false positive.
+        """
         if reason is None:
-            if len(data.timestamp.diff().astype(float).round(0).tail(-1).unique()) > 1:
-                return (False, "missing test samples")
+            if 'interface' in data.columns:
+                groups = [group for (_, group) in data.groupby('interface', sort=False)]
+            else:
+                groups = [data]
+            for group in groups:
+                if len(group.timestamp.diff().astype(float).round(0).tail(-1).unique()) > 1:
+                    return (False, "missing test samples")
         return result, reason
 
     @property

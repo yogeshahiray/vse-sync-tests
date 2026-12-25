@@ -1,0 +1,96 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= T-BC KPI: PTP network rearrangement transient (PERF-TBC004-R1)
+
+G.8273.2 section 7.4.1.2 leaves the T-BC/T-TSC's transient response to a
+PTP network rearrangement (e.g. an upstream grandmaster switchover) for
+further study (FFS): there is no mask to assert against. This test reports
+a baseline rather than a pass/fail verdict, for future specification
+compliance.
+
+IMPORTANT: Measuring the 1PPS output's excursion, and independently
+calibrating the PTP output excursion measurement against a traceable time
+reference, both need a calibrated phase/time-error measurement instrument
+this harness does not have. The sections below describe what this test
+implementation covers from data this harness already collects, and what it
+does not.
+
+== Goal
+
+Whenever the SUT's BMCA (re)selects a best master clock - whether from an
+upstream switchover, or the relock this harness's own holdover/port-failover
+tests already induce - report the externally-measured downstream port's
+time-error excursion, the time it takes to settle back within (and remain
+within) PERF-TBC001-R1's own steady-state max|TE| limit (30 ns, Class C -
+reported as context, not asserted as pass/fail here), and the SUT's own
+upstream-facing servo-state timeline across the event.
+
+== Scope
+
+* Detect each rearrangement instant from the SUT's own BMCA
+  best-master-clock selection events (the same evidence
+  `ptp4l/noise-tolerance` uses to detect a reference switch - here every
+  such event is a baseline instant, not a failure)
+* Report the externally-measured downstream port's peak time-error
+  excursion following each event
+* Report the time taken for that time error to settle back within, and
+  remain within, PERF-TBC001-R1's 30 ns Class C max|TE| limit, as context
+* Report the SUT's own upstream-facing servo-state timeline observed after
+  each event, from its own daemon log
+
+== Out of scope
+
+* Measuring the 1PPS output's excursion - this harness has no 1PPS
+  measurement capability (the same gap documented for
+  `downstream-master-port-relative-constant-time-error` and
+  `downstream-master-port-relative-dynamic-time-error`)
+* Independently calibrating the PTP output excursion measurement against a
+  traceable time reference - the externally-measured downstream port
+  capture this test uses is the same uncalibrated jumphost setup every
+  other downstream-KPI test in this suite uses, not a calibrated analyser
+* Triggering the rearrangement itself - this test only observes and
+  baselines whatever rearrangement event(s) occur during its observation
+  window; the stimulus is provided by running this test alongside (or
+  against data already collected by) a test that induces one, such as the
+  T-BC-Holdover suite's relock, or a port-failover scenario
+* Asserting the reported excursion, settling time, or state timeline
+  against any limit - the requirement is FFS, so there is no mask to
+  assert against; a successful baseline only means a rearrangement event
+  was observed and reported on, not that any value met a target
+* Validation of the test environment or the SUT, and provision of the SUT
+  or the external measurement device(s)
+
+== Acceptance criteria
+
+1. At least one BMCA best-master-clock selection event is observed in the
+   SUT's own daemon log during the observation window
+2. The externally-measured downstream port capture extends from before the
+   first such event
+
+A result of `True` here means a baseline was successfully collected for
+every observed event, not that a requirement was met - there is none to
+meet yet.
+
+== Reported results
+
+For every observed rearrangement event: its timestamp and the BMCA's
+selected clock identity, the downstream port's peak time-error excursion
+following it, the time taken to settle back within (and remain within) the
+30 ns Class C limit (or that it did not settle within the capture), and
+the SUT's own upstream-facing servo-state timeline observed after it.
+
+== Test procedure
+
+1. Establish the T-BC/T-TSC in Locked state
+2. Trigger a PTP network rearrangement - e.g. run this test's data
+   collection alongside a test that already induces an upstream
+   switchover, holdover/relock, or port-failover event
+3. Collect the SUT's own daemon log for the whole observation period (the
+   same log `ptp4l-offset-to-grandmaster` and `noise-tolerance` use)
+4. On an external jumphost wired to a downstream port, run `ptp4l` in
+   free-running monitor mode for the same period (the same capture
+   `downstream-master-port-time-error` uses)
+5. Verify at least one rearrangement event is present and report the
+   excursion, settling time, and state timeline for each

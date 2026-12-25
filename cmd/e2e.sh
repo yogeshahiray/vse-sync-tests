@@ -1072,6 +1072,14 @@ EOF
 ["sync/T-BC-KPI/downstream-master-port-relative-constant-time-error/testimpl.py"$CTER_PORT_ARGS]
 ["sync/T-BC-KPI/downstream-master-port-relative-dynamic-time-error/testimpl.py"$CTER_PORT_ARGS]
 EOF
+
+            # rearrangement-transient's excursion/settling baseline needs an
+            # externally measured downstream port (unlike noise-tolerance's
+            # downstream capture, this one is not optional), so it only runs
+            # when a jumphost is configured.
+            cat <<EOF >> $ARTEFACTDIR/testdrive_config.json
+["sync/T-BC-KPI/rearrangement-transient/testimpl.py", "$PTP_DAEMON_LOGFILE", "$DATADIR/jumphost-ptp4l-${JUMPHOST_PRIMARY_SUT_IFACE}.log"]
+EOF
         fi
     fi
 
