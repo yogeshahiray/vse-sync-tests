@@ -248,7 +248,6 @@ func (logs *LogsCollector) poll() error {
 	defer stream.Close()
 
 	start := time.Now()
-	generation := logs.lastPoll.Generation()
 
 	lines, err := processStream(stream, time.Now().Add(logs.GetPollInterval()))
 	if err != nil {
@@ -256,6 +255,7 @@ func (logs *LogsCollector) poll() error {
 	}
 
 	if len(lines) > 0 {
+		generation := logs.lastPoll.NextGeneration()
 		lineSlice := loglines.MakeSliceFromLines(lines, generation)
 		logs.slices <- lineSlice
 

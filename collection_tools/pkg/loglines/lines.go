@@ -69,9 +69,19 @@ func (lt *GenerationalLockedTime) Time() time.Time {
 	return lt.time
 }
 
-func (lt *GenerationalLockedTime) Generation() uint32 {
-	lt.lock.RLock()
-	defer lt.lock.RUnlock()
+// NextGeneration atomically allocates and returns a new, unique generation
+// number. Each poll must call this exactly once, right before it creates its
+// LineSlice - not before any blocking operation such as reading the log
+// stream - so that two overlapping or concurrently-retried polls can never
+// be assigned the same generation. Assigning it any earlier let two such
+// polls read the same number before either incremented it, so a late
+// arrival for an already-flushed generation was re-admitted as if it were
+// that generation's first slice, duplicating its lines in the final output.
+func (lt *GenerationalLockedTime) NextGeneration() uint32 {
+	lt.lock.Lock()
+	defer lt.lock.Unlock()
+
+	lt.generation += 1
 
 	return lt.generation
 }
@@ -82,7 +92,6 @@ func (lt *GenerationalLockedTime) Update(update time.Time) {
 
 	if update.After(lt.time) {
 		lt.time = update
-		lt.generation += 1
 	}
 }
 
