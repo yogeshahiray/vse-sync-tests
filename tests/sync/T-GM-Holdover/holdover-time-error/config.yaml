@@ -1,5 +1,8 @@
 ---
 display_name: "Verify T-GM holdover time error meets KPI target"
 parameters:
+  # Fallback values, used only if the cluster's HardwareConfig CR is
+  # unavailable at collection time - testimpl.py overrides both from
+  # localMaxHoldoverOffset/localHoldoverTimeout when it is.
   max-time-error/ns: 1500
   holdover-duration/s: 14400

@@ -18,6 +18,14 @@ characterized oscillator model) doesn't depend on the node's role as T-GM
 or T-BC - it is the same hardware/model regardless of what feeds its
 upstream reference.
 
+This T-BC's HardwareConfig CR declares an offset-based holdover budget
+(localHoldoverTimeout == 0, localMaxHoldoverOffset > 0), unlike a typical
+T-GM's time-based one - see HoldoverTimeErrorAnalyzer. Only
+`max-time-error/ns` is overridden from that CR (collected separately into a
+JSON file - see common.config_with_overrides); `holdover-duration/s` is not
+in this test's config.yaml at all, so this verifies whatever holdover data
+was actually captured, with no minimum duration required first.
+
 Use a symbolic link to specify this file as the reference implementation for a test.
 """
 
@@ -29,15 +37,18 @@ from os.path import join as joinpath, dirname
 
 import yaml
 
-from vse_sync_pp.common import open_input, print_loj
-from vse_sync_pp.analyzers.analyzer import Config
+from vse_sync_pp.common import open_input, print_loj, config_with_overrides
 from vse_sync_pp.analyzers.holdover import HoldoverTimeErrorAnalyzer
 from vse_sync_pp.parsers.dpll import TimeErrorParser
 
 CONFIG_PATH = joinpath(dirname(__file__), 'config.yaml')
 
+HARDWARE_CONFIG_OVERRIDES = {
+    'localMaxHoldoverOffset': 'max-time-error/ns',
+}
 
-def refimpl(dpll_input, event_input, encoding='utf-8'):
+
+def refimpl(dpll_input, event_input, hardware_config_input=None, encoding='utf-8'):
     """Execute test and return results."""
     with open_input(dpll_input, encoding=encoding) as fid:
         rows = list(TimeErrorParser().canonical(fid))
@@ -45,7 +56,8 @@ def refimpl(dpll_input, event_input, encoding='utf-8'):
     with open(event_input, encoding=encoding) as fid:
         fault_timestamp = Decimal(str(json.load(fid)['jumphost_ptp_loss_timestamp']))
 
-    analyzer = HoldoverTimeErrorAnalyzer(Config.from_yaml(CONFIG_PATH), fault_timestamp)
+    config = config_with_overrides(CONFIG_PATH, hardware_config_input, HARDWARE_CONFIG_OVERRIDES)
+    analyzer = HoldoverTimeErrorAnalyzer(config, fault_timestamp)
     analyzer.collect(*rows)
 
     with open(CONFIG_PATH, encoding='utf-8') as fid:
@@ -66,8 +78,11 @@ def main():
     aparser = ArgumentParser(description=main.__doc__)
     aparser.add_argument('dpll_input', help="demuxed dpll/time-error data file")
     aparser.add_argument('event_input', help="jumphost PTP-loss event timestamp JSON file")
+    aparser.add_argument(
+        'hardware_config_input', nargs='?', default=None,
+        help="HardwareConfig holdoverParameters JSON file (optional)")
     args = aparser.parse_args()
-    output = refimpl(args.dpll_input, args.event_input)
+    output = refimpl(args.dpll_input, args.event_input, args.hardware_config_input)
     if not print_loj(output):
         sys.exit(1)
 

@@ -6,6 +6,11 @@ parameters:
   # actually characterized for your test environment - this default is a
   # placeholder, not a validated figure.
   measurement-uncertainty/ns: 50
-  # Target holdover duration the comparison must cover: 4 hours for the
-  # WPC default oscillator, 8 hours for an 8-hour module.
-  holdover-duration/s: 14400
+  #
+  # No holdover-duration/s here: this SUT's HardwareConfig declares an
+  # offset-based holdover budget (localHoldoverTimeout == 0), not a
+  # time-based one, so there is no fixed target duration to assert
+  # conservatism over - this verifies whatever holdover data was actually
+  # captured. A deployment with a time-based budget can set
+  # holdover-duration/s here to require that full duration be captured
+  # first - see HoldoverModelConservatismAnalyzer.

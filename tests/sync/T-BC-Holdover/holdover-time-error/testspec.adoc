@@ -24,16 +24,32 @@ when both the test environment and the System Under Test (SUT) have been
 independently validated. While requirements on their acceptability are not
 defined here, it is noted that they include timestamping accuracy.
 
+A T-BC's HardwareConfig CR may declare either a time-based holdover budget
+(`localHoldoverTimeout` > 0 - the clock exits holdover once that much time
+has elapsed) or an offset-based one (`localHoldoverTimeout == 0` - the
+clock instead exits once its self-reported offset exceeds
+`localMaxHoldoverOffset`, regardless of elapsed time). This test's
+acceptance criterion and the data it requires follow directly from which
+kind of budget the SUT's HardwareConfig actually declares - see
+`HoldoverTimeErrorAnalyzer`.
+
 == Goal
 
-Verify that the DPLL's self-reported holdover time error stays within a
-flat KPI target, over a target holdover duration, following loss of the
-upstream PTP reference.
+Verify that the DPLL's self-reported holdover time error stays within the
+SUT's configured holdover offset budget (`localMaxHoldoverOffset`),
+following loss of the upstream PTP reference.
 
 == Scope
 
 * Verify the DPLL's self-reported time error, while in the DPLL holdover
-  state, stays within the KPI target for the target holdover duration
+  state, stays within the KPI target
+* For a SUT with a time-based budget (`localHoldoverTimeout` > 0), require
+  that the target holdover duration was actually captured before a
+  verdict is given
+* For a SUT with an offset-based budget (`localHoldoverTimeout == 0`,
+  the common case - see maxInSpecOffset/localMaxHoldoverOffset in the
+  SUT's HardwareConfig), give a verdict from however much holdover data
+  was actually captured, with no minimum duration required first
 
 == Out of scope
 
@@ -45,12 +61,20 @@ upstream PTP reference.
   holdover
 * Clock class progression (see holdover-clock-class) or holdover entry time
   (see holdover-entry-time)
+* Deriving a time budget for an offset-based SUT from observed drift rate -
+  the test uses the SUT's own declared offset limit directly, never an
+  extrapolated duration
 
 == Acceptance criteria
 
 1. The DPLL's self-reported time error, while in the DPLL holdover state,
-   stays within 1500ns for at least 14400s (4 hours) following the
-   upstream-PTP-loss event
+   stays within the SUT's configured `max-time-error/ns` (sourced from the
+   SUT's HardwareConfig `localMaxHoldoverOffset` when available, else this
+   test's own config.yaml default)
+2. If the SUT's HardwareConfig declares a time-based budget
+   (`holdover-duration/s`/`localHoldoverTimeout` > 0), the captured data
+   must additionally cover at least that duration following the
+   upstream-PTP-loss event before a verdict is given
 
 == Test procedure
 
@@ -58,6 +82,9 @@ upstream PTP reference.
 2. Begin capturing DPLL time-error samples
 3. Stop the jumphost's grandmaster and record the timestamp at which this
    was done
-4. Continue capturing samples for at least the target holdover duration
+4. For a SUT with a time-based holdover budget, continue capturing samples
+   for at least that target duration; for an offset-based budget, capture
+   for as long as practical for the deployment (no minimum is required for
+   a verdict)
 5. Verify sampled data, together with the recorded upstream-PTP-loss
    timestamp, meets acceptance criteria

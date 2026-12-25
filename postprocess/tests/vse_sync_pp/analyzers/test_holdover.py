@@ -194,8 +194,15 @@ class TestHoldoverClockClassAnalyzer(TestCase):
 
 
 def te_config(max_time_error=1500, holdover_duration=100):
-    """Return a `Config` for `HoldoverTimeErrorAnalyzer` under test"""
-    return Config(parameters={'max-time-error/ns': max_time_error, 'holdover-duration/s': holdover_duration})
+    """Return a `Config` for `HoldoverTimeErrorAnalyzer` under test.
+
+    `holdover_duration=None` omits 'holdover-duration/s' entirely, matching
+    an offset-based SUT's config.yaml (see HoldoverTimeErrorAnalyzer).
+    """
+    parameters = {'max-time-error/ns': max_time_error}
+    if holdover_duration is not None:
+        parameters['holdover-duration/s'] = holdover_duration
+    return Config(parameters=parameters)
 
 
 def dpll_row(timestamp, state, terror=0):
@@ -255,6 +262,39 @@ class TestHoldoverTimeErrorAnalyzer(TestCase):
         self.assertFalse(analyzer.result)
         self.assertEqual(analyzer.reason, "holdover time error exceeded target")
         self.assertEqual(analyzer.analysis['holdover_time_error/ns'], 2000)
+
+    def test_offset_based_budget_needs_no_minimum_duration(self):
+        """Omitting holdover-duration/s (an offset-based budget) gives a
+        verdict from a short capture, rather than erroring"""
+        rows = (dpll_row(0, DPLL_LOCKED, 0), dpll_row(10, DPLL_HOLDOVER, 100))
+        analyzer = HoldoverTimeErrorAnalyzer(
+            te_config(max_time_error=1500, holdover_duration=None), gnss_loss_timestamp=10
+        )
+        analyzer.collect(*rows)
+        self.assertTrue(analyzer.result)
+        self.assertIsNone(analyzer.reason)
+        self.assertIsNone(analyzer.analysis['holdover-duration/s'])
+        self.assertEqual(analyzer.analysis['holdover_time_error/ns'], 100)
+
+    def test_offset_based_budget_still_fails_on_excess_offset(self):
+        """An offset-based budget still fails once the offset limit is exceeded"""
+        rows = (dpll_row(0, DPLL_LOCKED, 0), dpll_row(10, DPLL_HOLDOVER, 2000))
+        analyzer = HoldoverTimeErrorAnalyzer(
+            te_config(max_time_error=1500, holdover_duration=None), gnss_loss_timestamp=10
+        )
+        analyzer.collect(*rows)
+        self.assertFalse(analyzer.result)
+        self.assertEqual(analyzer.reason, "holdover time error exceeded target")
+
+    def test_offset_based_budget_still_requires_holdover_data(self):
+        """An offset-based budget still errors if the clock never holds over"""
+        rows = tuple(dpll_row(t, DPLL_LOCKED) for t in range(0, 30, 10))
+        analyzer = HoldoverTimeErrorAnalyzer(
+            te_config(max_time_error=1500, holdover_duration=None), gnss_loss_timestamp=10
+        )
+        analyzer.collect(*rows)
+        self.assertEqual(analyzer.result, "error")
+        self.assertEqual(analyzer.reason, "no holdover data within target duration")
 
 
 class TestHoldoverPerformanceAnalyzer(TestCase):
@@ -486,11 +526,15 @@ class TestExternalHoldoverPerformanceAnalyzer(TestCase):
 
 
 def conservatism_config(uncertainty=10, holdover_duration=5):
-    """Return a `Config` for `HoldoverModelConservatismAnalyzer` under test"""
-    return Config(parameters={
-        'measurement-uncertainty/ns': uncertainty,
-        'holdover-duration/s': holdover_duration,
-    })
+    """Return a `Config` for `HoldoverModelConservatismAnalyzer` under test.
+
+    `holdover_duration=None` omits 'holdover-duration/s' entirely, matching
+    an offset-based SUT's config.yaml (see HoldoverModelConservatismAnalyzer).
+    """
+    parameters = {'measurement-uncertainty/ns': uncertainty}
+    if holdover_duration is not None:
+        parameters['holdover-duration/s'] = holdover_duration
+    return Config(parameters=parameters)
 
 
 class TestHoldoverModelConservatismAnalyzer(TestCase):
@@ -560,6 +604,28 @@ class TestHoldoverModelConservatismAnalyzer(TestCase):
         self.assertEqual(analyzer.analysis['worst_case_margin/ns'], 11)
         self.assertEqual(analyzer.analysis['samples'], 6)
         self.assertEqual(analyzer.analysis['uncertainty/ns'], 10)
+
+    def test_offset_based_budget_needs_no_minimum_duration(self):
+        """Omitting holdover-duration/s (an offset-based budget) gives a
+        verdict from a short capture, rather than erroring"""
+        modelled = tuple(dpll_row(t, 4, terror=100) for t in range(3))
+        measured = tuple(ptp4l_row(t + 0.001, 95) for t in range(3))
+        analyzer = HoldoverModelConservatismAnalyzer(
+            conservatism_config(uncertainty=10, holdover_duration=None), fault_timestamp=0)
+        analyzer.collect(modelled, measured)
+        self.assertTrue(analyzer.result)
+        self.assertIsNone(analyzer.reason)
+
+    def test_offset_based_budget_still_detects_non_conservative_model(self):
+        """An offset-based budget still fails once the model is not conservative"""
+        modelled = tuple(dpll_row(t, 4, terror=100) for t in range(3))
+        measured = [ptp4l_row(t + 0.001, 95) for t in range(3)]
+        measured[1] = ptp4l_row(1.001, 500)
+        analyzer = HoldoverModelConservatismAnalyzer(
+            conservatism_config(uncertainty=10, holdover_duration=None), fault_timestamp=0)
+        analyzer.collect(modelled, tuple(measured))
+        self.assertFalse(analyzer.result)
+        self.assertEqual(analyzer.reason, "model not conservative: measured time error exceeded model")
 
 
 def mtie_config(transient=0, min_test_duration=10):

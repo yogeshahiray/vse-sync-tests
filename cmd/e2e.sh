@@ -42,6 +42,8 @@ JUMPHOST_PTP_FAULT_EVENT_FILE=$ARTEFACTDIR/jumphost-ptp-fault-event.json
 JUMPHOST_CLOCK_CLASS_LOGFILE=$DATADIR/jumphost-clock-class.log
 JUMPHOST_CLOCK_OFFSET_FILE=$ARTEFACTDIR/jumphost-clock-offset.json
 PTP_COMPLIANCE_CLASS_FILE=$ARTEFACTDIR/ptp-compliance-class.json
+GM_HARDWARE_CONFIG_FILE=$ARTEFACTDIR/gm-hardware-config.json
+BC_HARDWARE_CONFIG_FILE=$ARTEFACTDIR/bc-hardware-config.json
 
 ENVJSONRAW="$ARTEFACTDIR/env.json.raw"
 ENVJSON="$DATADIR/env.json"
@@ -440,6 +442,29 @@ find_linuxptp_daemon_pod(){
         -o jsonpath='{.items[*].metadata.name}' | tr ' ' '\n' | grep '^linuxptp-daemon-' | head -1
 }
 
+# Query the cluster's HardwareConfig CR matching `clock_type` ("T-GM" or
+# "T-BC") for its DPLL holdover budget (localHoldoverTimeout,
+# localMaxHoldoverOffset, maxInSpecOffset) and write it to `output_file`, so
+# the holdover KPI tests can verify against the SUT's actual configured
+# budget instead of a static guess baked into their own config.yaml. Not
+# fatal if this can't be found (older clusters may not have the
+# HardwareConfig CRD, or no CR may match) - those tests fall back to their
+# own config.yaml defaults.
+fetch_hardware_config() {
+    local clock_type="$1"
+    local output_file="$2"
+    local params
+    params=$(oc --kubeconfig="$LOCAL_KUBECONFIG" get hardwareconfig -n "$NAMESPACE" -o json 2>/dev/null \
+        | jq -c --arg ct "$clock_type" \
+            '[.items[] | select(.spec.profile.clockType == $ct)][0].spec.profile.clockChain.structure[0].dpll.holdoverParameters // empty')
+    if [ -z "$params" ]; then
+        echo "Warning: no HardwareConfig found for clockType=$clock_type;" \
+             "holdover KPI tests will use their config.yaml defaults" >&2
+        return
+    fi
+    echo "$params" > "$output_file"
+}
+
 inject_gnss_fault(){
     local pod
     pod=$(find_linuxptp_daemon_pod)
@@ -447,6 +472,8 @@ inject_gnss_fault(){
         echo "Error: could not find a linuxptp-daemon pod on node $NODE_NAME for GNSS fault injection" >&2
         return 1
     fi
+
+    fetch_hardware_config "T-GM" "$GM_HARDWARE_CONFIG_FILE"
 
     echo "GNSS fault injection: will disable GNSS on $pod in ${HOLDOVER_INJECT_DELAY}s, for ${HOLDOVER_WINDOW}s"
     sleep "$HOLDOVER_INJECT_DELAY"
@@ -558,6 +585,8 @@ verify_jumphost(){
 # hiccup kill the whole run via `wait`.
 inject_jumphost_ptp_fault(){
     set +e
+    fetch_hardware_config "T-BC" "$BC_HARDWARE_CONFIG_FILE"
+
     echo "Jumphost PTP fault injection: will stop ptp4l-gm.service in ${HOLDOVER_INJECT_DELAY}s, for ${HOLDOVER_WINDOW}s"
     sleep "$HOLDOVER_INJECT_DELAY"
 
@@ -938,7 +967,7 @@ EOF
         cat <<EOF >> $ARTEFACTDIR/testdrive_config.json
 ["sync/T-GM-Holdover/holdover-entry-time/testimpl.py", "$PHC_DEMUXED_PATH", "$GNSS_FAULT_EVENT_FILE"]
 ["sync/T-GM-Holdover/holdover-clock-class/testimpl.py", "$PHC_DEMUXED_PATH", "$GNSS_FAULT_EVENT_FILE"]
-["sync/T-GM-Holdover/holdover-time-error/testimpl.py", "$DPLL_DEMUXED_PATH", "$GNSS_FAULT_EVENT_FILE"]
+["sync/T-GM-Holdover/holdover-time-error/testimpl.py", "$DPLL_DEMUXED_PATH", "$GNSS_FAULT_EVENT_FILE", "$GM_HARDWARE_CONFIG_FILE"]
 ["sync/T-GM-Holdover/holdover-performance-metrics/testimpl.py", "$DPLL_DEMUXED_PATH", "$GNSS_FAULT_EVENT_FILE"]
 ["sync/T-GM-Holdover/holdover-in-spec-offset/testimpl.py", "$PHC_DEMUXED_PATH", "$DPLL_DEMUXED_PATH"]
 ["sync/T-GM-Holdover/state-change-event-latency/testimpl.py", "$CLOUD_EVENT_DEMUXED_PATH"]
@@ -969,7 +998,7 @@ EOF
         cat <<EOF >> $ARTEFACTDIR/testdrive_config.json
 ["sync/T-BC-Holdover/holdover-entry-time/testimpl.py", "$JUMPHOST_CLOCK_CLASS_LOGFILE", "$JUMPHOST_PTP_FAULT_EVENT_FILE"]
 ["sync/T-BC-Holdover/holdover-clock-class/testimpl.py", "$JUMPHOST_CLOCK_CLASS_LOGFILE", "$JUMPHOST_PTP_FAULT_EVENT_FILE"]
-["sync/T-BC-Holdover/holdover-time-error/testimpl.py", "$DPLL_DEMUXED_PATH", "$JUMPHOST_PTP_FAULT_EVENT_FILE"]
+["sync/T-BC-Holdover/holdover-time-error/testimpl.py", "$DPLL_DEMUXED_PATH", "$JUMPHOST_PTP_FAULT_EVENT_FILE", "$BC_HARDWARE_CONFIG_FILE"]
 ["sync/T-BC-Holdover/holdover-performance-metrics/testimpl.py", "$DPLL_DEMUXED_PATH", "$JUMPHOST_PTP_FAULT_EVENT_FILE"]
 ["sync/T-BC-Holdover/holdover-performance-metrics-external/testimpl.py", "$JUMPHOST_CLOCK_CLASS_LOGFILE", "$DATADIR/jumphost-ptp4l-${JUMPHOST_PRIMARY_SUT_IFACE}.log", "$JUMPHOST_CLOCK_OFFSET_FILE", "$JUMPHOST_PTP_FAULT_EVENT_FILE"]
 ["sync/T-BC-Holdover/holdover-model-conservatism/testimpl.py", "$DPLL_DEMUXED_PATH", "$DATADIR/jumphost-ptp4l-${JUMPHOST_PRIMARY_SUT_IFACE}.log", "$JUMPHOST_CLOCK_OFFSET_FILE", "$JUMPHOST_PTP_FAULT_EVENT_FILE"]

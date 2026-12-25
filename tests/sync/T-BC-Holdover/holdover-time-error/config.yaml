@@ -1,5 +1,12 @@
 ---
 display_name: "Verify T-BC holdover time error meets KPI target"
 parameters:
-  max-time-error/ns: 1500
-  holdover-duration/s: 14400
+  # Fallback value, used only if the cluster's HardwareConfig CR is
+  # unavailable at collection time - testimpl.py overrides this from
+  # localMaxHoldoverOffset when it is.
+  #
+  # No holdover-duration/s here: unlike T-GM, this SUT's HardwareConfig
+  # declares an offset-based holdover budget (localHoldoverTimeout == 0),
+  # not a time-based one, so there is no fixed target duration to assert -
+  # see HoldoverTimeErrorAnalyzer.
+  max-time-error/ns: 500

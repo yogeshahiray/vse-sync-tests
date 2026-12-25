@@ -190,15 +190,27 @@ class HoldoverClockClassAnalyzer(Analyzer):
 
 
 class HoldoverTimeErrorAnalyzer(Analyzer):
-    """Analyze projected time error during T-GM holdover.
+    """Analyze projected time error during holdover.
 
-    No independent time reference is available once GNSS is lost, so this
-    cannot measure time error directly. Instead it uses the DPLL's own
-    self-reported holdover offset - a physics-based projection derived from
-    its characterized oscillator model, not a measurement against a live
-    reference - captured via the linuxptp-daemon's DPLL monitoring log
-    ('dpll/time-error'). As with the other holdover tests, the GNSS-loss
-    timestamp is supplied out of band by the test harness.
+    No independent time reference is available once the upstream reference
+    is lost, so this cannot measure time error directly. Instead it uses
+    the DPLL's own self-reported holdover offset - a physics-based
+    projection derived from its characterized oscillator model, not a
+    measurement against a live reference - captured via the
+    linuxptp-daemon's DPLL monitoring log ('dpll/time-error'). As with the
+    other holdover tests, the reference-loss timestamp is supplied out of
+    band by the test harness.
+
+    Whether a verdict requires a minimum amount of holdover data depends on
+    the SUT's configured exit criterion (HardwareConfig's
+    holdoverParameters): a `holdover-duration/s` parameter asserts a
+    time-based budget (localHoldoverTimeout > 0) - this demands the full
+    target duration elapse within the captured data, exactly like the
+    requirement it is verifying. Omitting that parameter instead asserts
+    an offset-based budget (localHoldoverTimeout == 0, so the SUT only
+    ever exits holdover once accumulated offset exceeds
+    localMaxHoldoverOffset) - a verdict is available from however much
+    holdover data was actually captured, with no minimum first.
     """
     id_ = 'dpll/holdover-time-error'
     parser = 'dpll/time-error'
@@ -212,19 +224,32 @@ class HoldoverTimeErrorAnalyzer(Analyzer):
         super().__init__(config)
         self._gnss_loss_timestamp = gnss_loss_timestamp
         self._max_time_error = config.parameter('max-time-error/ns')
-        self._target_duration = config.parameter('holdover-duration/s')
+        try:
+            self._target_duration = config.parameter('holdover-duration/s')
+        except KeyError:
+            self._target_duration = None
+
+    def _target_end(self, data):
+        """Return the latest timestamp this test's window may extend to,
+        or None if this is an offset-based (no fixed duration) budget"""
+        if self._target_duration is None:
+            return None
+        return self._gnss_loss_timestamp + self._target_duration
 
     def _window(self, data):
-        """Return holdover rows within the target duration of the GNSS-loss event"""
-        target_end = self._gnss_loss_timestamp + self._target_duration
-        after = data[(data.timestamp >= self._gnss_loss_timestamp) & (data.timestamp <= target_end)]
+        """Return holdover rows within the target duration of the
+        reference-loss event (or all of them, for an offset-based budget)"""
+        after = data[data.timestamp >= self._gnss_loss_timestamp]
+        target_end = self._target_end(data)
+        if target_end is not None:
+            after = after[after.timestamp <= target_end]
         return after[after.state == self.HOLDOVER_STATE]
 
     def test(self, data):
         if len(data) == 0:
             return ("error", "no data")
-        target_end = self._gnss_loss_timestamp + self._target_duration
-        if data.iloc[-1].timestamp < target_end:
+        target_end = self._target_end(data)
+        if target_end is not None and data.iloc[-1].timestamp < target_end:
             return ("error", "test duration shorter than target holdover duration")
         window = self._window(data)
         if len(window) == 0:
@@ -682,13 +707,24 @@ class HoldoverModelConservatismAnalyzer():
     where U is the configured measurement uncertainty of the external
     measurement setup. The worst-case margin (and when it occurs) is
     reported regardless of pass/fail.
+
+    An optional `holdover-duration/s` parameter asserts conservatism over a
+    fixed target duration (a time-based holdover budget - HardwareConfig's
+    localHoldoverTimeout > 0), requiring that much holdover data be
+    captured before a verdict is available. Omitting it instead asserts
+    conservatism over whatever holdover data was actually captured, with
+    no minimum first - appropriate for an offset-based budget
+    (localHoldoverTimeout == 0), which has no fixed target duration.
     """
     id_ = 'holdover/model-conservatism'
 
     def __init__(self, config, fault_timestamp):
         self._fault_timestamp = fault_timestamp
         self._uncertainty = config.parameter('measurement-uncertainty/ns')
-        self._target_duration = config.parameter('holdover-duration/s')
+        try:
+            self._target_duration = config.parameter('holdover-duration/s')
+        except KeyError:
+            self._target_duration = None
         self._combined = None
         self._result = None
         self._reason = None
@@ -730,10 +766,11 @@ class HoldoverModelConservatismAnalyzer():
         if data is None or len(data) == 0:
             (self._result, self._reason) = ('error', 'no data')
             return
-        target_end = self._fault_timestamp + self._target_duration
-        if data.iloc[-1].timestamp < target_end:
-            (self._result, self._reason) = ('error', 'test duration shorter than target holdover duration')
-            return
+        if self._target_duration is not None:
+            target_end = self._fault_timestamp + self._target_duration
+            if data.iloc[-1].timestamp < target_end:
+                (self._result, self._reason) = ('error', 'test duration shorter than target holdover duration')
+                return
         if (self._margins() < 0).any():
             (self._result, self._reason) = (False, 'model not conservative: measured time error exceeded model')
             return

@@ -51,11 +51,19 @@ defined here, it is noted that they include timestamping accuracy, and in
 particular the stated measurement uncertainty (`U`) configured for this
 test must reflect that validated setup, not an arbitrary placeholder.
 
+This test's `holdover-duration/s` parameter is optional. A SUT with a
+time-based holdover budget (HardwareConfig's `localHoldoverTimeout` > 0)
+can set it to require that full duration be captured before a verdict is
+given; a SUT with an offset-based budget (`localHoldoverTimeout == 0`, the
+common case for a T-BC) has no fixed target duration, so this instead
+verifies conservatism over whatever holdover data was actually captured.
+
 == Goal
 
 Verify that the SUT's self-reported holdover time-error model never
 under-reports the externally-measured time error by more than the stated
-measurement uncertainty, throughout the target holdover duration.
+measurement uncertainty, over whatever holdover data was captured (or, for
+a SUT with a time-based holdover budget, throughout that target duration).
 
 == Scope
 
@@ -87,11 +95,14 @@ measurement uncertainty, throughout the target holdover duration.
 
 == Acceptance criteria
 
-1. At every paired sample within the target holdover duration, the
+1. At every paired sample captured (within the target holdover duration,
+   if this SUT's HardwareConfig declares a time-based budget), the
    externally-measured time error magnitude does not exceed the modelled
    time error magnitude by more than the configured measurement
    uncertainty
-2. The test window covers at least the target holdover duration
+2. If `holdover-duration/s` is configured (a time-based budget), the test
+   window must additionally cover at least that duration before a verdict
+   is given
 
 == Test procedure
 
@@ -100,7 +111,9 @@ measurement uncertainty, throughout the target holdover duration.
    time-error samples on a jumphost wired to a downstream port under test
 3. Stop the jumphost's grandmaster and record the timestamp at which this
    was done
-4. Continue capturing samples for at least the target holdover duration
+4. For a SUT with a time-based holdover budget, continue capturing samples
+   for at least that target duration; for an offset-based budget, capture
+   for as long as practical for the deployment
 5. Pair each DPLL sample with its nearest externally-measured sample and
    verify the conservatism inequality holds throughout, reporting the
    worst-case margin
