@@ -33,6 +33,10 @@ An observation interval of 10000 seconds covers practically all masks. Note that
 * Independent validation of the test environment
 * Independent validation of the SUT
 * Provision SUT
+* Automated collection of this observation point - the SMA1 pin is not
+  monitored by the linuxptp-daemon, so (unlike the 1PPS-to-DPLL variant of
+  this test) this test suite does not capture it automatically; samples
+  must be captured manually (see Test procedure)
 
 == Acceptance criteria
 
@@ -45,5 +49,9 @@ An observation interval of 10000 seconds covers practically all masks. Note that
 
 1. Establish normal, locked conditions per
    https://www.itu.int/rec/T-REC-G.8273.2/en[G.8273.2 Section 6]
-2. Capture at least 1000 seconds of `DPLL` log data
-3. Verify log data meets acceptance criteria
+2. Capture at least 1000 seconds of DPLL SMA1 pin samples by hand with
+   the `dpll` tool (from iproute2), since this observation point is not
+   present in the linuxptp-daemon's own logs
+3. Convert the captured samples to canonical data with
+   `vse_sync_pp.dpllpin` (see its `--help`)
+4. Verify the canonical data meets acceptance criteria
