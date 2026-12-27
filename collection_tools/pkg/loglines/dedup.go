@@ -35,6 +35,29 @@ func findLineIndex(needle *ProcessedLine, list []*ProcessedLine) int {
 	return -1
 }
 
+// findLastLineIndex is like findLineIndex but returns the index of the last
+// matching line rather than the first.
+//
+// This is required when locating where an overlapping fetch window's first
+// line (`needle`) starts within the earlier window (`list`): the daemon logs
+// can legitimately emit byte-identical consecutive lines (e.g. "Largest
+// offset N" repeated because nothing changed between polls), which the
+// container runtime can batch under the same log timestamp, making their
+// processed lines byte-identical. Since the genuine overlap is always at the
+// tail of `list`, the correct occurrence is the one nearest the end - any
+// earlier, coincidentally-identical line is a false match that truncates
+// `list` too soon and leaves its own later duplicate in the deduped output.
+func findLastLineIndex(needle *ProcessedLine, list []*ProcessedLine) int {
+	checkLine := needle.Full
+	for i := len(list) - 1; i >= 0; i-- {
+		if list[i].Full == checkLine {
+			return i
+		}
+	}
+
+	return -1
+}
+
 // looks for a line that exists in x without being present at the same index in y.
 //
 //nolint:varnamelen // x and y are just two sets of lines
@@ -150,7 +173,7 @@ func handleIncompleteOverlap(a, b []*ProcessedLine) ([]*ProcessedLine, []*Proces
 
 //nolint:gocritic,varnamelen // don't want to name the return values as they should be built later, I think a, b are expressive enough names
 func DedupAB(a, b []*ProcessedLine) ([]*ProcessedLine, []*ProcessedLine) {
-	bFirstLineIndex := findLineIndex(b[0], a)
+	bFirstLineIndex := findLastLineIndex(b[0], a)
 	log.Debug("line index: ", bFirstLineIndex)
 
 	if bFirstLineIndex == -1 {

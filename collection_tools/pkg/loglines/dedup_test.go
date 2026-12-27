@@ -148,6 +148,36 @@ var _ = Describe("Dedup AB tests", func() {
 			Expect(dl2).To(Equal(lineSlice.Lines[:300]))
 		})
 	})
+	When("DedupAB is called where the overlap boundary falls on a repeated, byte-identical line", func() {
+		It("should not duplicate the repeated line", func() {
+			raw := []string{
+				"2026-12-27T06:30:52.000000000Z line1",
+				"2026-12-27T06:30:52.100000000Z Largest offset 13",
+				"2026-12-27T06:30:52.100000000Z Largest offset 13",
+				"2026-12-27T06:30:52.200000000Z line3",
+				"2026-12-27T06:30:52.300000000Z line4",
+				"2026-12-27T06:30:52.400000000Z line5",
+			}
+
+			lines := make([]*loglines.ProcessedLine, len(raw))
+
+			for i, line := range raw {
+				processed, err := loglines.ProcessLine(line)
+				if err != nil {
+					Panic()
+				}
+
+				lines[i] = processed
+			}
+
+			// Two overlapping fetches, with the overlap boundary landing
+			// between the two identical "Largest offset 13" lines.
+			dl1, dl2 := loglines.DedupAB(lines[0:4], lines[2:6])
+			combined := loglines.MakeNewCombinedSlice(dl1, dl2)
+
+			Expect(combined).To(Equal(lines))
+		})
+	})
 })
 
 func TestCommand(t *testing.T) {
