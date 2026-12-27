@@ -1,7 +1,7 @@
 FROM registry.access.redhat.com/ubi9/ubi-minimal:latest
 #node name should be passed in when testing an MNO cluster defaulting to SNO usecase of empty.
 ENV PTPNODENAME=""
-RUN microdnf install -y git golang python3 python3-pip tar python3-yaml jq ruby
+RUN microdnf install -y git golang python3 python3-pip tar python3-yaml jq ruby bc
 RUN pip3 install pandas junitparser matplotlib allantools
 RUN gem install asciidoctor-pdf:2.3.19 asciidoctor-diagram:2.3.2 rouge:4.5.1
 
