@@ -246,10 +246,225 @@ podman run \
   -v /home/redhat/tmp/data:/usr/vse/data:Z \
   -v ~/.ssh/jumphost_id_rsa:/keys/jumphost_id_rsa:ro,Z \
   -e PTPTESTMODE=bc \
-  -e JUMPHOST_IP=192.168.170.37 \
+  -e JUMPHOST_IP=10.6.6.10 \
   -e JUMPHOST_SSH_KEY=/keys/jumphost_id_rsa \
   quay.io/redhat-partner-solutions/vse-sync-test:latest
 ----
+
+== Jumphost Reference Setup
+
+The jumphost fills two roles in the downstream-capture and
+`bc-holdover` tests: it is the T-BC's upstream grandmaster, and the
+independent, GNSS-traceable measurement reference the external tests
+assert against. This section documents the reference configuration
+behind that - the clock chain, the deployed `ts2phc`/`ptp4l`/`phc2sys`
+configurations, and the two properties the tests silently depend on.
+Interface names and serial devices match the current lab wiring;
+adapt them per deployment (`JUMPHOST_PORT_MAP` maps them to the SUT's
+ports).
+
+*Hardware and wiring*
+
+* Two Intel E825-C network cards, four ports each, enumerated as two
+  PCI functions: `eno1np0-3` and `eno2np0-3`. All eight ports share a
+  single physical PTP hardware clock (`/dev/ptp0`), even across the two
+  PCI functions, so a `ptp4l` instance on any port hardware-timestamps
+  against the same clock.
+* A GNSS receiver provides NMEA (here `/dev/ttyS2` at 38400 baud) and
+  a 1PPS signal wired to the first card's `eno1np0` SDP0 pin.
+* `eno1np1` (first card) is wired to the SUT's upstream port;
+  `eno2np1`, `eno2np2` and `eno2np3` (second card) are wired to the
+  SUT's downstream ports under test.
+
+*Clock chain*
+
+GNSS is the root of every timestamp the harness takes on the jumphost,
+and - crucially for `bc-holdover` - it stays the root *while the fault
+is active*, because the harness stops the grandmaster service, not the
+GNSS discipline:
+
+....
+GNSS ──1PPS/NMEA──► ts2phc ──► /dev/ptp0 (the shared E825-C PHC)
+                                 │
+             ┌──────────────────┼─────────────────────┐
+       ptp4l-gm            monitors             phc2sys-gm
+       (grandmaster on     (free-running,       (system clock:
+        the SUT-facing     hardware-timestamped  tcpdump timestamps)
+        port)              against the PHC)
+....
+
+Three systemd services implement this. `ts2phc.service` disciplines the
+shared PHC from the GNSS 1PPS:
+
+[source,systemd]
+----
+[Unit]
+Description=Synchronize PTP hardware clock to GNSS 1PPS via ts2phc
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStartPre=/bin/sh -c 'echo "0 0" > /sys/class/ptp/ptp0/pins/SDP0 || true'
+ExecStart=/usr/sbin/ts2phc -f /etc/ptp/ts2phc.cfg -m
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+----
+
+with `/etc/ptp/ts2phc.cfg`:
+
+[source,ini]
+----
+[nmea]
+ts2phc.master           1
+
+[global]
+use_syslog              0
+verbose                 1
+logging_level           6
+ts2phc.pulsewidth       100000000
+ts2phc.nmea_serialport  /dev/ttyS2
+ts2phc.nmea_baudrate    38400
+leapfile                /usr/share/zoneinfo/leap-seconds.list
+
+[eno1np0]
+ts2phc.extts_polarity   falling
+ts2phc.extts_correction 0
+ts2phc.master           0
+ts2phc.channel          0
+ts2phc.pin_index        1
+----
+
+`ptp4l-gm.service` serves grandmaster time on the SUT-facing port - a
+G.8275.1 Layer-2 ordinary clock in `serverOnly` mode, announcing
+`clockClass 6` from the GNSS-disciplined PHC:
+
+[source,systemd]
+----
+[Unit]
+Description=PTP Grandmaster (G.8275.1) on eno1np1
+After=network-online.target ts2phc.service
+Wants=ts2phc.service
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/ptp4l -f /etc/ptp/ptp4l-gm.cfg -2 --summary_interval -4 -m
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+----
+
+with `/etc/ptp/ptp4l-gm.cfg` (its `domainNumber` must match
+`JUMPHOST_PTP_DOMAIN` and the SUT's PtpConfig):
+
+[source,ini]
+----
+[eno1np1]
+serverOnly 1
+
+[global]
+twoStepFlag             1
+priority1               128
+priority2               128
+domainNumber            24
+clockClass              6
+clockAccuracy           0x21
+offsetScaledLogVariance 0x4E5D
+free_running            0
+freq_est_interval       1
+dataset_comparison      G.8275.x
+G.8275.defaultDS.localPriority 128
+
+logAnnounceInterval     -3
+logSyncInterval         -4
+logMinDelayReqInterval  -4
+announceReceiptTimeout  3
+delayAsymmetry          0
+fault_reset_interval    4
+serverOnly              0
+G.8275.portDS.localPriority 128
+
+logging_level           6
+tx_timestamp_timeout    50
+use_syslog              1
+verbose                 0
+summary_interval        -4
+kernel_leap             1
+
+clock_type              OC
+network_transport       L2
+delay_mechanism         E2E
+time_stamping           hardware
+tsproc_mode             filter
+delay_filter            moving_median
+delay_filter_length     10
+timeSource              0x20
+uds_address             /var/run/ptp4l
+----
+
+`phc2sys-gm.service` disciplines the jumphost's system clock from the
+PHC, which keeps `tcpdump`'s packet timestamps on the GNSS timeline:
+
+[source,systemd]
+----
+[Unit]
+Description=Synchronize system clock to eno1np1 PHC
+After=ptp4l-gm.service
+Wants=ptp4l-gm.service
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/phc2sys -r -u 0 -m -O -37 -N 8 -R 16 -n 24 -s eno1np1
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+----
+
+*Two properties the tests depend on*
+
+*chronyd must not steer the system clock.* Two servos fighting over
+`CLOCK_REALTIME` (chronyd syncing to internet NTP on one side, phc2sys
+pushing GNSS time on the other) shows up as hundreds of nanoseconds of
+wander in anything software-timestamped - and, once the disagreement
+grows, as a tug-of-war slewing the clock at maximum rate while each
+side undoes the other's corrections. Keep phc2sys as the single
+authority and disable chronyd's time sync
+(`systemctl disable --now chronyd`); if the jumphost must serve NTP,
+run chronyd with the `local` directive and no upstream sources so it
+serves the GNSS-aligned system time without steering it.
+
+*Monitors must force `time_stamping hardware`.* Although all eight
+E825-C ports share `/dev/ptp0`, `ptp4l` auto-detects a `phc_index` of
+`-1` on the second card's ports and silently falls back to software
+timestamping against `CLOCK_REALTIME` - reintroducing the wander
+above. The monitor configuration `e2e.sh` generates per downstream
+port therefore sets `time_stamping hardware` explicitly, making the
+free-running monitor's measured offset a direct comparison against the
+GNSS-disciplined PHC, independent of the system clock:
+
+[source,ini]
+----
+[global]
+domainNumber 24            # JUMPHOST_PTP_DOMAIN
+network_transport L2
+delay_mechanism E2E
+transportSpecific 0x0
+dataset_comparison G.8275.x
+free_running 1
+time_stamping hardware
+uds_address /var/run/vse-sync-ptp4l-monitor-<jumphost-iface>.sock
+----
+
+`tcpdump` (4.99 or later decodes the Announce body with `-vv`) and the
+standard linuxptp tools are the only other software the harness runs
+on the jumphost.
 
 == T-BC Class C Noise Tolerance
 
