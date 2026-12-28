@@ -39,7 +39,6 @@ CLOUD_EVENT_PROXY_LOGFILE=$DATADIR/cloud-event-proxy.log
 CLOUD_EVENT_DEMUXED_PATH=$ARTEFACTDIR/cloud-event.demuxed
 JUMPHOST_KNOWN_HOSTS=$ARTEFACTDIR/jumphost-known-hosts
 JUMPHOST_PTP_FAULT_EVENT_FILE=$ARTEFACTDIR/jumphost-ptp-fault-event.json
-JUMPHOST_CLOCK_CLASS_LOGFILE=$DATADIR/jumphost-clock-class.log
 JUMPHOST_CLOCK_OFFSET_FILE=$ARTEFACTDIR/jumphost-clock-offset.json
 PTP_COMPLIANCE_CLASS_FILE=$ARTEFACTDIR/ptp-compliance-class.json
 GM_HARDWARE_CONFIG_FILE=$ARTEFACTDIR/gm-hardware-config.json
@@ -83,13 +82,20 @@ HOLDOVER_WINDOW="${HOLDOVER_WINDOW:-90}" # seconds the outage lasts before being
 # measurement of each downstream port's time error and clock class: a
 # jumphost wired to the SUT's downstream ports runs its own ptp4l in
 # free-running monitor mode (so it observes offset without disciplining its
-# own clock) on each one, and polls PMC against one of them for the
-# relayed/self-declared clockClass. This can't be verified from inside the
-# SUT itself, so it requires a separate host reachable over SSH. All
-# configuration comes via environment variables (not flags) so this can be
-# driven from a container. In "gm"/"bc" mode, leaving JUMPHOST_IP unset skips
-# this capture and its tests entirely; "bc-holdover" mode requires it, since
-# its tests have no other data source.
+# own clock) on each one, and - in "gm"/"bc-holdover" mode - dumps each
+# port's Announce messages via tcpdump. The jumphost stays synchronized to
+# the GNSS constellation throughout the run (its GNSS discipline is
+# independent of its ptp4l-gm.service), so in "bc-holdover" mode - where
+# that service is stopped part way through to induce holdover - the
+# monitors' offset stays a measurement against real time, and the dumped
+# Announce body's grandmaster clockClass is the clock-class data source for
+# the holdover tests: exactly what a downstream peer would see. This can't
+# be verified from inside the SUT itself, so it requires a separate host
+# reachable over SSH. All configuration comes via environment variables
+# (not flags) so this can be driven from a container. In "gm"/"bc" mode,
+# leaving JUMPHOST_IP unset skips this capture and its tests entirely;
+# "bc-holdover" mode requires it, since its tests have no other data
+# source.
 JUMPHOST_IP="${JUMPHOST_IP:-}"
 JUMPHOST_SSH_USER="${JUMPHOST_SSH_USER:-root}"
 JUMPHOST_SSH_KEY="${JUMPHOST_SSH_KEY:-}" # optional path to an SSH identity file
@@ -144,7 +150,8 @@ below.
 
 "gm" and "bc" modes can optionally, and "bc-holdover" mode always, capture an
 independent, external measurement of each downstream port's time error (and,
-in "bc"/"bc-holdover", clock class) via a jumphost wired to those ports (see
+in "bc-holdover", the clockClass each downstream Announce carries) via a
+jumphost wired to those ports (see
 README.md). This is configured entirely via environment variables, not
 flags, so it can be driven from a container:
     JUMPHOST_IP         jumphost address; unset (default) skips this capture
@@ -239,10 +246,10 @@ fi
 # Parse JUMPHOST_PORT_MAP ("sut-iface=jumphost-iface,...") into an
 # associative array, keyed by SUT interface name. Also remember the first
 # pair's SUT interface (in the order given, since associative array
-# iteration order is unspecified) as the one port whose monitor instance is
-# also polled via PMC for clockClass - the BC's clockClass is a single
-# per-node value relayed/self-declared identically on every downstream port,
-# so there is no need to poll all of them.
+# iteration order is unspecified) as the primary downstream port: the one
+# whose captures the bc-holdover tests consume - the BC's clockClass is a
+# single per-node value relayed/self-declared identically on every
+# downstream port, so there is no need to analyse all of them.
 declare -A JUMPHOST_PORT_MAP_ARR=()
 JUMPHOST_PRIMARY_SUT_IFACE="${JUMPHOST_PORT_MAP%%,*}"
 JUMPHOST_PRIMARY_SUT_IFACE="${JUMPHOST_PRIMARY_SUT_IFACE%%=*}"
@@ -615,12 +622,19 @@ inject_jumphost_ptp_fault(){
 # capture_cloud_event_proxy_log: there's no natural end, so a non-zero exit
 # from the SIGTERM is expected, not an error.
 #
-# In "bc-holdover" mode, the port designated JUMPHOST_PRIMARY_SUT_IFACE is
-# also polled via PMC GET PARENT_DATA_SET for the relayed/self-declared
-# clockClass (its own GRANDMASTER_SETTINGS_NP would reflect local-GM
-# settings, not what the BC is actually relaying downstream - see
-# T-BC-Holdover/holdover-clock-class). Each monitor instance gets its own
-# uds_address so the 3 concurrent instances' PMC sockets don't collide.
+# In "gm"/"bc-holdover" mode each port's Announce messages are also dumped
+# via tcpdump (see below). In "bc-holdover" mode that dump is the
+# clock-class data source for the holdover tests: the Announce body's
+# grandmaster clockClass/clockAccuracy/offsetScaledLogVariance are decoded
+# straight off the wire - exactly what a downstream peer would see (the
+# SUT's own GRANDMASTER_SETTINGS_NP would reflect local-GM settings, not
+# what the BC is actually relaying downstream - see
+# T-BC-Holdover/holdover-clock-class). The jumphost stays GNSS-synchronized
+# throughout the run (its GNSS discipline is independent of the
+# ptp4l-gm.service the bc-holdover fault injection stops), so the monitors'
+# offset remains a measurement against real time while the fault is active.
+# Each monitor instance gets its own uds_address so the 3 concurrent
+# instances' sockets don't collide.
 #
 # This runs as a backgrounded subshell (see collect_data), which inherits
 # the script's `set -e`. A transient hiccup on any one of several
@@ -637,10 +651,11 @@ capture_downstream_time_error(){
     # Capture the jumphost's wall-clock-to-monotonic offset once per run: its
     # free-running ptp4l monitor logs timestamps as CLOCK_MONOTONIC (seconds
     # since boot), not wall-clock time, but tests that cross-reference this
-    # data against the SUT's own absolute-timestamped PMC clockClass series
-    # (e.g. holdover-in-spec-offset-external) need both streams on the same
-    # timeline. One offset is enough for the whole jumphost: CLOCK_MONOTONIC
-    # is shared system-wide, not per-process.
+    # data against wall-clock-timestamped streams (e.g. the SUT's own PMC
+    # clockClass series in holdover-in-spec-offset-external, or the
+    # tcpdump/fault-event timestamps in the bc-holdover tests) need both
+    # streams on the same timeline. One offset is enough for the whole
+    # jumphost: CLOCK_MONOTONIC is shared system-wide, not per-process.
     local wall_and_uptime jumphost_wall jumphost_uptime epoch_offset
     wall_and_uptime=$(jumphost_ssh "date +%s.%N; cut -d' ' -f1 /proc/uptime")
     jumphost_wall=$(sed -n '1p' <<< "$wall_and_uptime")
@@ -678,38 +693,24 @@ capture_downstream_time_error(){
         fi
     fi
 
-    if [ "$TEST_MODE" = "bc-holdover" ]; then
-        # Output is one JSON array per line - vse_sync_pp.parsers.pmc.ClockClassParser's
-        # canonical representation (what vse_sync_pp.demux would otherwise produce from
-        # collected.log) - rather than the raw CSV ClockClassParser.parse_line() expects,
-        # since this capture has no collected.log/demux step of its own.
-        jumphost_ssh "cat > /tmp/vse-sync-pmc-poll.sh" <<-'EOF'
-			#!/bin/bash
-			uds="$1"
-			domain="$2"
-			while true; do
-			    ts=$(date +%s.%N)
-			    out=$(pmc -u -b 0 -d "$domain" -s "$uds" "GET PARENT_DATA_SET" 2>/dev/null)
-			    cc=$(awk '/gm\.ClockClass/{print $2}' <<< "$out")
-			    ca=$(awk '/gm\.ClockAccuracy/{print $2}' <<< "$out")
-			    osl=$(awk '/gm\.OffsetScaledLogVariance/{print $2}' <<< "$out")
-			    if [ -n "$cc" ]; then
-			        echo "[\"$ts\", $cc, \"$ca\", \"$osl\"]"
-			    fi
-			    sleep 1
-			done
-			EOF
-        if [ $? -ne 0 ]; then
-            echo "Warning: failed to write PMC polling script to jumphost; bc-holdover clock-class tests will have no data" >&2
-        fi
-    fi
-
     for sut_iface in "${!JUMPHOST_PORT_MAP_ARR[@]}"; do
         local jumphost_iface="${JUMPHOST_PORT_MAP_ARR[$sut_iface]}"
         local logfile="$DATADIR/jumphost-ptp4l-${sut_iface}.log"
         local remote_cfg="/tmp/vse-sync-ptp4l-monitor-${jumphost_iface}.cfg"
         local remote_uds="/var/run/vse-sync-ptp4l-monitor-${jumphost_iface}.sock"
 
+        # `time_stamping hardware` makes the monitor hardware-timestamp
+        # against its NIC's PHC, rather than software-timestamping against
+        # the jumphost's system clock. On the current lab's E825-C, all 8
+        # downstream ports (across both PCI functions) share one physical
+        # PHC - /dev/ptp0, the same clock ts2phc disciplines from GNSS - so
+        # the measured offset is then referenced to GNSS time directly:
+        # immune to both software-RX-timestamping jitter and any wander of
+        # the system clock. Without this line ptp4l auto-detects a phc_index
+        # of -1 on these ports and silently falls back to software
+        # timestamping, which the holdover tests' measurement uncertainty
+        # does not cover. Requires the wired jumphost port's NIC to expose
+        # a PHC (the capture for a port without one fails with a warning).
         jumphost_ssh "cat > '$remote_cfg'" <<-EOF
 			[global]
 			domainNumber ${JUMPHOST_PTP_DOMAIN}
@@ -718,6 +719,7 @@ capture_downstream_time_error(){
 			transportSpecific 0x0
 			dataset_comparison G.8275.x
 			free_running 1
+			time_stamping hardware
 			uds_address ${remote_uds}
 			EOF
         if [ $? -ne 0 ]; then
@@ -734,27 +736,35 @@ capture_downstream_time_error(){
             < /dev/null > "$logfile" 2>/dev/null &
         pids+=($!)
 
-        # Announce message rate (see downstream-announce-message-rate): a
-        # free-running ptp4l monitor doesn't log a line per received
+        # Announce message capture (see downstream-announce-message-rate):
+        # a free-running ptp4l monitor doesn't log a line per received
         # Announce message the way it does for Sync (Announce drives BMCA,
         # not the servo's periodic summary), so capture it directly off the
         # wire instead. The BPF filter matches PTP messageType 0x0B
         # (Announce) in the first byte of the PTP header (at Ethernet
         # offset 14), which is exact here since transportSpecific is 0x0
         # (set above) and so doesn't share that byte with the messageType
-        # nibble.
-        if [ "$TEST_MODE" = "gm" ]; then
+        # nibble. In "bc-holdover" mode this dump is also the holdover
+        # tests' clock-class data source (see
+        # vse_sync_pp.parsers.tcpdump_announce_clock_class), so it runs
+        # with -vv to decode the Announce body's grandmaster
+        # clockClass/clockAccuracy/offsetScaledLogVariance; the rate
+        # parser only anchors each line's leading timestamp, so the extra
+        # decode is harmless in "gm" mode.
+        if [ "$TEST_MODE" = "gm" ] || [ "$TEST_MODE" = "bc-holdover" ]; then
             local announce_logfile="$DATADIR/jumphost-announce-${sut_iface}.log"
             echo "Starting Announce capture for $sut_iface on jumphost interface $jumphost_iface"
-            jumphost_ssh "timeout ${DURATION_SECONDS}s tcpdump -i '$jumphost_iface' -nn -tt -q 'ether proto 0x88f7 and (ether[14] & 0x0f) = 0x0b'" \
+            jumphost_ssh "timeout ${DURATION_SECONDS}s tcpdump -i '$jumphost_iface' -nn -tt -vv 'ether proto 0x88f7 and (ether[14] & 0x0f) = 0x0b'" \
                 < /dev/null > "$announce_logfile" 2>/dev/null &
             pids+=($!)
+        fi
 
-            # Delay_Req/Delay_Resp response presence (see
-            # downstream-delay-request-response): captured the same way as
-            # Announce, filtering on messageType 0x01 (Delay_Req) and 0x09
-            # (Delay_Resp) respectively, since the jumphost is itself the
-            # sole requester on this link.
+        # Delay_Req/Delay_Resp response presence (see
+        # downstream-delay-request-response): captured the same way as
+        # Announce, filtering on messageType 0x01 (Delay_Req) and 0x09
+        # (Delay_Resp) respectively, since the jumphost is itself the
+        # sole requester on this link.
+        if [ "$TEST_MODE" = "gm" ]; then
             local delay_req_logfile="$DATADIR/jumphost-delay-req-${sut_iface}.log"
             local delay_resp_logfile="$DATADIR/jumphost-delay-resp-${sut_iface}.log"
             echo "Starting Delay_Req/Delay_Resp capture for $sut_iface on jumphost interface $jumphost_iface"
@@ -763,13 +773,6 @@ capture_downstream_time_error(){
             pids+=($!)
             jumphost_ssh "timeout ${DURATION_SECONDS}s tcpdump -i '$jumphost_iface' -nn -tt -q 'ether proto 0x88f7 and (ether[14] & 0x0f) = 0x09'" \
                 < /dev/null > "$delay_resp_logfile" 2>/dev/null &
-            pids+=($!)
-        fi
-
-        if [ "$TEST_MODE" = "bc-holdover" ] && [ "$sut_iface" = "$JUMPHOST_PRIMARY_SUT_IFACE" ]; then
-            echo "Starting clock-class capture for $sut_iface on jumphost interface $jumphost_iface"
-            jumphost_ssh "timeout ${DURATION_SECONDS}s bash /tmp/vse-sync-pmc-poll.sh '$remote_uds' '$JUMPHOST_PTP_DOMAIN'" \
-                < /dev/null > "$JUMPHOST_CLOCK_CLASS_LOGFILE" 2>/dev/null &
             pids+=($!)
         fi
     done
@@ -801,7 +804,15 @@ collect_data(){
         if [ $(echo $row |  jq -r .primary) = true ]; then
             LOCAL_INTERFACE_NAME=$(echo $row |  jq -r .name)
             echo "Starting main collector for ${LOCAL_INTERFACE_NAME}"
-            go run main.go collect --interface="$LOCAL_INTERFACE_NAME" --nodeName="$NODE_NAME" --kubeconfig="$LOCAL_KUBECONFIG" --logs-output="$PTP_DAEMON_LOGFILE" --output="$COLLECTED_DATA_FILE" --use-analyser-format --duration=$DURATION --clock-type="$COLLECT_CLOCK_TYPE" --collector="$COLLECTORS" &
+            # Bounded by `timeout` as a last resort: a poller blocked on a
+            # dead API connection (e.g. a transient kube-apiserver outage
+            # on the SUT) can outlive --duration and stall this whole
+            # pipeline. The collector has its own deadline watchdog that
+            # force-exits earlier; this outer bound only catches a
+            # collector that is wedged even beyond that, after which the
+            # run proceeds to analysis on the partial data (see the wait
+            # and the staleness check below).
+            timeout $((DURATION_SECONDS + 300))s go run main.go collect --interface="$LOCAL_INTERFACE_NAME" --nodeName="$NODE_NAME" --kubeconfig="$LOCAL_KUBECONFIG" --logs-output="$PTP_DAEMON_LOGFILE" --output="$COLLECTED_DATA_FILE" --use-analyser-format --duration=$DURATION --clock-type="$COLLECT_CLOCK_TYPE" --collector="$COLLECTORS" &
             collectorPids+=($!)
         fi
     done
@@ -830,7 +841,12 @@ collect_data(){
     fi
 
     echo "Waiting on collectors ${collectorPids[@]}"
-    wait "${collectorPids[@]}"
+    # A non-zero collector exit (watchdog force-exit on stuck pollers, or
+    # the `timeout` bound above) must not abort the run: cluster-side data
+    # collected up to that point is still analysed, and the staleness
+    # check below makes any resulting gap visible.
+    wait "${collectorPids[@]}" \
+        || echo "Warning: main collector exited non-zero; analysing whatever data was captured" >&2
     if [ -n "$faultPid" ]; then
         wait "$faultPid"
     fi
@@ -840,6 +856,23 @@ collect_data(){
     if [ -n "$downstreamPid" ]; then
         wait "$downstreamPid"
     fi
+
+    # Surface cluster-side data gaps: a transient API outage on the SUT
+    # can kill the collector's API-based streams part way through (the
+    # jumphost captures are unaffected - they don't depend on the cluster
+    # API). If a stream's last write is much older than now, the
+    # DPLL/cloud-event/cpu data has a hole and the tests consuming it may
+    # report "short test duration" style errors - that is the signature
+    # to look for, not a SUT regression.
+    local stream stream_age
+    for stream in "$PTP_DAEMON_LOGFILE" "$COLLECTED_DATA_FILE" "$CLOUD_EVENT_PROXY_LOGFILE"; do
+        if [ -s "$stream" ]; then
+            stream_age=$(( $(date +%s) - $(stat -c %Y "$stream") ))
+            if [ "$stream_age" -gt 120 ]; then
+                echo "Warning: $(basename "$stream") last written ${stream_age}s ago - cluster-side data has a gap (transient API outage?); DPLL/cloud-event/CPU tests may see partial data" >&2
+            fi
+        fi
+    done
 
     if [ ${DIFF_LOG} -eq 1 ]
     then
@@ -990,19 +1023,26 @@ EOF
     # combined with the regular "bc" T-BC KPI tests above: they assume an
     # uninterrupted locked window and would fail against data containing the
     # deliberate upstream PTP outage this mode induces. Unlike T-GM holdover,
-    # entry-time/clock-class come from the jumphost's externally-captured
-    # clockClass stream, not the SUT's own phc/gm-settings (see
-    # capture_downstream_time_error) - a T-BC's own GRANDMASTER_SETTINGS_NP
-    # reflects local-GM settings, not what it is relaying downstream.
+    # entry-time/clock-class come from the clockClass the T-BC announces in
+    # its downstream Announce messages, captured off the wire on the jumphost
+    # via tcpdump (see capture_downstream_time_error) - a T-BC's own
+    # GRANDMASTER_SETTINGS_NP reflects local-GM settings, not what it is
+    # relaying downstream. The external tests cross-reference that with the
+    # jumphost's free-running monitor's measured (GNSS-traceable) time error
+    # on the same port; holdover-time-error and holdover-performance-metrics
+    # remain DPLL self-report based (see their testspec.adoc).
     if [ "$TEST_MODE" = "bc-holdover" ]; then
+        local announce_log="$DATADIR/jumphost-announce-${JUMPHOST_PRIMARY_SUT_IFACE}.log"
+        local monitor_log="$DATADIR/jumphost-ptp4l-${JUMPHOST_PRIMARY_SUT_IFACE}.log"
         cat <<EOF >> $ARTEFACTDIR/testdrive_config.json
-["sync/T-BC-Holdover/holdover-entry-time/testimpl.py", "$JUMPHOST_CLOCK_CLASS_LOGFILE", "$JUMPHOST_PTP_FAULT_EVENT_FILE"]
-["sync/T-BC-Holdover/holdover-clock-class/testimpl.py", "$JUMPHOST_CLOCK_CLASS_LOGFILE", "$JUMPHOST_PTP_FAULT_EVENT_FILE"]
+["sync/T-BC-Holdover/holdover-entry-time/testimpl.py", "$announce_log", "$monitor_log", "$JUMPHOST_CLOCK_OFFSET_FILE", "$JUMPHOST_PTP_FAULT_EVENT_FILE"]
+["sync/T-BC-Holdover/holdover-clock-class/testimpl.py", "$announce_log", "$JUMPHOST_PTP_FAULT_EVENT_FILE"]
 ["sync/T-BC-Holdover/holdover-time-error/testimpl.py", "$DPLL_DEMUXED_PATH", "$JUMPHOST_PTP_FAULT_EVENT_FILE", "$BC_HARDWARE_CONFIG_FILE"]
+["sync/T-BC-Holdover/holdover-time-error-external/testimpl.py", "$announce_log", "$monitor_log", "$JUMPHOST_CLOCK_OFFSET_FILE", "$JUMPHOST_PTP_FAULT_EVENT_FILE", "$BC_HARDWARE_CONFIG_FILE"]
 ["sync/T-BC-Holdover/holdover-performance-metrics/testimpl.py", "$DPLL_DEMUXED_PATH", "$JUMPHOST_PTP_FAULT_EVENT_FILE"]
-["sync/T-BC-Holdover/holdover-performance-metrics-external/testimpl.py", "$JUMPHOST_CLOCK_CLASS_LOGFILE", "$DATADIR/jumphost-ptp4l-${JUMPHOST_PRIMARY_SUT_IFACE}.log", "$JUMPHOST_CLOCK_OFFSET_FILE", "$JUMPHOST_PTP_FAULT_EVENT_FILE"]
-["sync/T-BC-Holdover/holdover-model-conservatism/testimpl.py", "$DPLL_DEMUXED_PATH", "$DATADIR/jumphost-ptp4l-${JUMPHOST_PRIMARY_SUT_IFACE}.log", "$JUMPHOST_CLOCK_OFFSET_FILE", "$JUMPHOST_PTP_FAULT_EVENT_FILE"]
-["sync/T-BC-Holdover/holdover-mtie/testimpl.py", "$DATADIR/jumphost-ptp4l-${JUMPHOST_PRIMARY_SUT_IFACE}.log", "$JUMPHOST_CLOCK_OFFSET_FILE", "$JUMPHOST_PTP_FAULT_EVENT_FILE"]
+["sync/T-BC-Holdover/holdover-performance-metrics-external/testimpl.py", "$announce_log", "$monitor_log", "$JUMPHOST_CLOCK_OFFSET_FILE", "$JUMPHOST_PTP_FAULT_EVENT_FILE"]
+["sync/T-BC-Holdover/holdover-model-conservatism/testimpl.py", "$DPLL_DEMUXED_PATH", "$monitor_log", "$JUMPHOST_CLOCK_OFFSET_FILE", "$JUMPHOST_PTP_FAULT_EVENT_FILE"]
+["sync/T-BC-Holdover/holdover-mtie/testimpl.py", "$monitor_log", "$JUMPHOST_CLOCK_OFFSET_FILE", "$JUMPHOST_PTP_FAULT_EVENT_FILE"]
 ["sync/T-BC-Holdover/state-change-event-latency/testimpl.py", "$CLOUD_EVENT_DEMUXED_PATH"]
 ["sync/T-BC-Holdover/cpu-overhead-ptp4l/testimpl.py", "$PTP4L_CPU_DEMUXED_PATH"]
 EOF
@@ -1170,6 +1210,10 @@ create_pdf() {
             "baseurl": "${BASEURL_TEST_IDS}"
         },
         "T-GM Holdover Tests": {
+            "repository": "vse-sync-test.git",
+            "baseurl": "${BASEURL_TEST_IDS}"
+        },
+        "T-BC Holdover Tests": {
             "repository": "vse-sync-test.git",
             "baseurl": "${BASEURL_TEST_IDS}"
         },

@@ -206,7 +206,11 @@ an independent downstream receiver, not just what the SUT believes it
 sent). Announce messages aren't logged by that monitor, so
 `downstream-announce-message-rate` instead runs its own `tcpdump` capture
 on the jumphost, filtering for PTP Announce messages, to verify their
-reception rate the same way. `downstream-delay-request-response` likewise
+reception rate the same way. In `-m bc-holdover` mode that same Announce
+capture (run with `-vv`, so `tcpdump` also decodes the clockClass each
+Announce carries) is the clock-class data source for the
+`T-BC-Holdover` tests - see the T-BC holdover tests section below.
+`downstream-delay-request-response` likewise
 runs its own `tcpdump` captures, filtering separately for Delay_Req and
 Delay_Resp messages, to verify every Delay_Req the jumphost sends is
 answered - since the jumphost is the sole requester on the link it
@@ -345,29 +349,45 @@ upstream PTP reference (a T-BC's reference is a PTP master, not GNSS, so
 this requires the jumphost from the previous section rather than `ubxtool`).
 Like T-GM holdover tests, these need the test harness to deliberately break
 the reference part way through collection, so they cannot be run alongside
-a regular `-m bc` run. Nine tests share one collection run:
+a regular `-m bc` run. Ten tests share one collection run:
 
 * `holdover-entry-time` - how quickly the clock leaves the locked state
-  after upstream PTP loss, measured externally via PMC `GET
-  PARENT_DATA_SET` against the jumphost (a T-BC's own
+  after upstream PTP loss, measured off the wire: the jumphost dumps the
+  T-BC's downstream Announce messages via `tcpdump`, and the test measures
+  the gap between the recorded fault timestamp and the first dumped
+  Announce carrying a clockClass other than locked (a T-BC's own
   `GRANDMASTER_SETTINGS_NP` reflects local-GM settings, not what it is
   relaying downstream, so unlike the T-GM equivalent, this can't be measured
-  from the SUT itself)
+  from the SUT itself). The analysis and its line chart also report the
+  real, externally-measured offset at each announced clockClass transition
 * `holdover-clock-class` - that the clockClass the T-BC relays/self-declares
   downstream stays within a configurable holdover ladder and eventually
-  reaches a configurable freerun value, measured the same way. Unlike
-  T-GM's fixed GNSS-loss state machine, the exact IEEE 1588/ITU-T G.8275.1
-  values a deployment's profile uses are configurable (`config.yaml`),
-  since this project doesn't assert a single universal ladder
+  reaches a configurable freerun value, measured the same way (from the
+  Announce dump). Unlike T-GM's fixed GNSS-loss state machine, the exact
+  IEEE 1588/ITU-T G.8275.1 values a deployment's profile uses are
+  configurable (`config.yaml`), since this project doesn't assert a single
+  universal ladder
 * `holdover-time-error` and `holdover-performance-metrics` - reuse the same
   DPLL physics-model mechanism as their T-GM counterparts unchanged: the
   DPLL's self-reported holdover offset doesn't depend on whether the node is
   acting as a T-GM or T-BC
+* `holdover-time-error-external` - the same budget check as
+  `holdover-time-error`, but asserted against the jumphost's
+  independently-measured downstream port time error instead of the DPLL's
+  self-reported projection. The jumphost stays synchronized to the GNSS
+  constellation throughout the run (its GNSS discipline is independent of
+  the `ptp4l-gm.service` the harness stops to induce the fault), so while
+  the fault is active the free-running monitor's offset is still a
+  measurement against real time. The holdover window is identified from
+  the announced clockClass ladder, and the plot draws the measured error
+  against the budget
 * `holdover-performance-metrics-external` - the same informational metrics
   as `holdover-performance-metrics`, but computed from the jumphost's
   independently-measured downstream port time error instead of the DPLL's
   self-reported projection, with the holdover window identified from the
-  same externally-polled clockClass `holdover-entry-time` uses
+  same Announce-dump clockClass `holdover-entry-time` uses (the
+  deployment's configurable ladder, not T-GM's fixed GNSS-loss classes),
+  and a line chart of the measured drift through the ladder
 * `holdover-model-conservatism` - whether the DPLL's self-reported holdover
   time-error model is conservative relative to that same externally-measured
   time error (i.e. the model never under-reports the real error by more
@@ -398,8 +418,9 @@ JUMPHOST_IP=10.6.6.10 ./cmd/e2e.sh -d 600s -m bc-holdover ~/kubeconfig
 As with `gm-holdover`, `HOLDOVER_INJECT_DELAY`/`HOLDOVER_WINDOW` control the
 fault injection timing (shared across both holdover modes), and the default
 (120s/90s) is only long enough for `holdover-entry-time` -
-`holdover-clock-class` and `holdover-time-error` need the outage to last at
-least the SUT's configured holdover timeout to produce a meaningful result:
+`holdover-clock-class` and `holdover-time-error` (and their external
+counterparts) need the outage to last at least the SUT's configured
+holdover timeout to produce a meaningful result:
 
 ```bash
 JUMPHOST_IP=10.6.6.10 HOLDOVER_WINDOW=14700 ./cmd/e2e.sh -d 15000s -m bc-holdover ~/kubeconfig
