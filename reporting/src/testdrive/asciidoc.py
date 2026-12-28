@@ -243,10 +243,26 @@ class TestDetail:
         for (title, dct) in self._tables:
             yield ''
             yield f'.{title}'
-            yield '[cols="1,4"]'
-            yield '|==='
-            yield ''
-            yield from (row(f'*{k}*', dct[k]) for k in sorted(dct))
+            if isinstance(dct, list):
+                # A list of dicts renders as one row per item, one column
+                # per key (keys taken in first-seen order, so analyzers
+                # control the column order; missing keys render empty).
+                columns = []
+                for item in dct:
+                    for key in item:
+                        if key not in columns:
+                            columns.append(key)
+                yield f'[cols="{",".join(("1",) * len(columns))}"]'
+                yield '|==='
+                yield ''
+                yield row(*(f'*{key}*' for key in columns))
+                for item in dct:
+                    yield row(*(item.get(key, '') for key in columns))
+            else:
+                yield '[cols="1,4"]'
+                yield '|==='
+                yield ''
+                yield from (row(f'*{k}*', dct[k]) for k in sorted(dct))
             yield ''
             yield '|==='
     @staticmethod
@@ -292,11 +308,18 @@ class TestDetail:
             for (key, val) in dct.items():
                 if isinstance(val, dict):
                     tables.append((key, val))
+                elif isinstance(val, list) and val and all(isinstance(item, dict) for item in val):
+                    # A list of dicts renders as its own row-oriented table
+                    # (see TestDetail.to_asciidoc); anything else that can't
+                    # be joined as text falls back to its JSON form, rather
+                    # than discarding the whole test's detail (images and
+                    # tables included) over one unrenderable value.
+                    tables.append((key, val))
                 elif isinstance(val, list):
                     try:
                         analysis[key] = '\n'.join(val)
                     except TypeError:
-                        return None
+                        analysis[key] = json.dumps(val)
                 else:
                     analysis[key] = val
             if analysis:
