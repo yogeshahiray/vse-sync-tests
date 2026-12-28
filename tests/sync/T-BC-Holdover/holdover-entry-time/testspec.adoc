@@ -15,13 +15,29 @@ deliberate upstream PTP outage.
 
 A boundary clock's own GRANDMASTER_SETTINGS_NP reflects its local-GM
 settings, not what it is actually relaying downstream, so unlike the T-GM
-equivalent of this test, the clockClass series here is captured externally:
-a jumphost wired to one of the SUT's downstream ports runs an independent
-ptp4l instance in free-running monitor mode and polls it via PMC GET
-PARENT_DATA_SET. The upstream-loss event itself is not observable from that
-data alone, so its timestamp is recorded by the test harness at the moment
-it stops the jumphost's grandmaster, and supplied to this test as a
+equivalent of this test, the clockClass series here is captured externally
+off the wire: a jumphost wired to one of the SUT's downstream ports dumps
+the T-BC's Announce messages with `tcpdump` (decoding the grandmaster
+clockClass each Announce carries), which is exactly the view a downstream
+peer would have. Every single Announce is captured this way - not a sample
+of the monitor's parent data set - and each is timestamped by `tcpdump`
+against the jumphost's own wall clock.
+
+The jumphost stays synchronized to the GNSS constellation throughout the
+run (its GNSS discipline is independent of the grandmaster service the
+harness stops to induce the fault), so both that wall clock and the
+free-running `ptp4l` monitor's measured offset - the T-BC's real time
+error, captured on the same port - stay traceable to real time while the
+fault is active. The upstream-loss event itself is not observable from
+that data alone, so its timestamp is recorded by the test harness at the
+moment it stops the jumphost's grandmaster, and supplied to this test as a
 side-channel file.
+
+The test cross-references the two external streams and reports, for every
+announced clockClass transition, when it happened and what the real
+measured offset was at that moment - i.e. at which real offset and time
+the clock class changes - and plots both series on a single line chart
+(see plot.py).
 
 IMPORTANT: It is critical to note that the results of this test are only valid
 when both the test environment and the System Under Test (SUT) have been
@@ -31,9 +47,9 @@ defined here, it is noted that they include timestamping accuracy.
 == Goal
 
 Verify that, after the SUT's upstream PTP reference is lost, the clockClass
-it relays/self-declares in downstream Announce messages (sampled
-externally, via PMC GET PARENT_DATA_SET against a jumphost-side monitor)
-leaves the locked value (6) within a flat KPI target.
+it relays/self-declares in downstream Announce messages (captured
+externally on the jumphost, off the wire) leaves the locked value (6)
+within a flat KPI target.
 
 == Scope
 
@@ -41,6 +57,8 @@ leaves the locked value (6) within a flat KPI target.
   upstream-PTP-loss event
 * Verify the clock leaves the locked state within the KPI target after the
   upstream-PTP-loss event
+* Report the real, externally-measured offset at each announced clockClass
+  transition
 
 == Out of scope
 
@@ -50,22 +68,26 @@ leaves the locked value (6) within a flat KPI target.
 * The mechanism used to induce upstream PTP loss
 * Holdover duration, in-spec/out-of-spec holdover accuracy, or recovery
   time after the upstream reference is restored
+* The progression of clockClass values through holdover (see
+  `holdover-clock-class`)
 
 == Acceptance criteria
 
 1. The clock reports clockClass 6 (LOCKED) immediately before the
    upstream-PTP-loss event
-2. The clock reports a clockClass other than 6 within 30 seconds of the
+2. The clock announces a clockClass other than 6 within 30 seconds of the
    upstream-PTP-loss event
 
 == Test procedure
 
 1. Establish normal, locked conditions
-2. Begin capturing PMC GET PARENT_DATA_SET samples from the jumphost-side
-   monitor
+2. On an external jumphost wired to the downstream port under test, keep
+   its clock GNSS-synchronized, run `ptp4l` in free-running monitor mode,
+   and dump the port's PTP Announce messages with `tcpdump`
 3. Stop the jumphost's grandmaster and record the timestamp at which this
    was done
-4. Continue capturing samples for long enough to observe the clockClass
-   transition out of locked
-5. Verify sampled data, together with the recorded upstream-PTP-loss
-   timestamp, meets acceptance criteria
+4. Continue capturing both streams for long enough to observe the
+   clockClass transition out of locked
+5. Verify the captured data, together with the recorded upstream-PTP-loss
+   timestamp, meets acceptance criteria, and report/plot the measured
+   offset at each transition

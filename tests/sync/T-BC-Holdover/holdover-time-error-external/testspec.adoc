@@ -1,0 +1,112 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= T-BC Holdover: Holdover time error (externally measured)
+
+This test verifies a project-defined Key Performance Indicator (KPI) for the
+T-BC: the actual output time error during holdover, following loss of its
+upstream PTP reference, must stay within the deployment's configured
+holdover budget. As with the other `T-BC-Holdover/*` tests, this requires
+the test harness to intentionally stop the jumphost's grandmaster part way
+through data collection, so it cannot be run alongside the
+`sync/T-BC-KPI/*` suite against the same collected dataset.
+
+Unlike `holdover-time-error`, which uses the DPLL's own self-reported
+holdover offset - a physics-based projection derived from the SUT's
+characterized oscillator model, not a measurement against a live
+reference - this test measures the T-BC's real output time error
+externally. The jumphost wired to a downstream port keeps its clock
+GNSS-synchronized throughout the run: its GNSS discipline is independent
+of the grandmaster service the harness stops to induce the fault, so once
+the fault is active the jumphost's free-running `ptp4l` monitor measures
+the T-BC's downstream Sync messages against real (GNSS-traceable) time
+rather than against another free-running clock. The same HardwareConfig
+budget (`localMaxHoldoverOffset`, falling back to this test's config.yaml)
+that `holdover-time-error` asserts against is asserted against here.
+
+The holdover window is identified from the clockClass the T-BC announces
+in its downstream Announce messages, captured off the wire via `tcpdump`
+(see `holdover-entry-time`): any of the configured holdover classes other
+than freerun, mirroring `holdover-time-error`'s use of the DPLL's single
+HOLDOVER state - which similarly excludes freerun (the budget is
+exhausted once it is reached) and does not itself distinguish
+in-spec/out-of-spec tiers.
+
+As with `holdover-time-error`, whether a verdict requires a minimum
+amount of holdover data depends on the SUT's configured exit criterion
+(HardwareConfig `holdoverParameters`): a time-based budget
+(`localHoldoverTimeout` > 0) requires the full target duration to elapse
+within the captured data, while an offset-based budget
+(`localHoldoverTimeout` == 0) produces a verdict from however much
+holdover data was actually captured.
+
+The jumphost's free-running `ptp4l` monitor logs its own timestamps as
+CLOCK_MONOTONIC (seconds since the jumphost booted), not wall-clock time,
+while the Announce dump's `tcpdump` timestamps and the recorded
+upstream-loss timestamp are wall-clock time. The test harness captures
+the jumphost's wall-clock-to-monotonic offset once per run and this test
+adds it to every monitor-log sample's timestamp before cross-referencing
+the streams. plot.py renders the measured time error against time on one
+line chart, with the announced clockClass transitions and the budget
+marked - i.e. at which real offset and time each clock class change
+happened, and when (if ever) the budget was crossed.
+
+IMPORTANT: It is critical to note that the results of this test are only valid
+when both the test environment and the System Under Test (SUT) have been
+independently validated. While requirements on their acceptability are not
+defined here, it is noted that they include timestamping accuracy.
+
+== Goal
+
+Verify that the T-BC's externally-measured output time error stays within
+the configured holdover budget (HardwareConfig `localMaxHoldoverOffset`,
+falling back to `max-time-error/ns`) while it self-declares a holdover
+clockClass, following loss of its upstream PTP reference.
+
+== Scope
+
+* Verify the clock is locked (clockClass 6) immediately before the
+  upstream-PTP-loss event (see `holdover-entry-time`)
+* Cross-reference the externally-captured clockClass series against the
+  externally-measured downstream port time error, pairing each measured
+  time-error sample with the most recently announced clockClass at or
+  before it
+* Verify the measured time error stays within the configured budget for
+  every sample taken while a holdover clockClass (other than freerun) is
+  announced
+* Report the measured holdover window duration and the worst-case
+  measured time error within it
+
+== Out of scope
+
+* Independent validation of the test environment
+* Independent validation of the SUT
+* Provision SUT
+* The mechanism used to induce upstream PTP loss
+* The DPLL's own projected time error and whether it is conservative
+  (see `holdover-time-error` and `holdover-model-conservatism`)
+* Holdover MTIE/wander (see `holdover-mtie`)
+* Recovery time or time error after the upstream reference is restored
+
+== Acceptance criteria
+
+1. At least one externally-measured sample is paired with a holdover
+   clockClass (other than freerun) after the upstream-PTP-loss event
+   (within the target duration, for a time-based budget)
+2. The absolute value of every such sample's measured time error is less
+   than the configured budget
+
+== Test procedure
+
+1. Establish normal, locked conditions on the SUT
+2. On an external jumphost wired to the downstream port under test, keep
+   its clock GNSS-synchronized, run `ptp4l` in free-running monitor mode,
+   and dump the port's PTP Announce messages with `tcpdump`
+3. Stop the jumphost's grandmaster and record the timestamp at which this
+   was done
+4. Continue capturing both streams for long enough to observe holdover
+   (for a time-based budget: at least the full `localHoldoverTimeout`)
+5. Verify the captured data, together with the recorded upstream-PTP-loss
+   timestamp, meets acceptance criteria, and report/plot the measured
+   time error against the budget

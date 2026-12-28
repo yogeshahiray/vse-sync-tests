@@ -1,0 +1,18 @@
+---
+display_name: "Verify externally-measured T-BC holdover time error meets KPI target"
+parameters:
+  # Fallback value, used only if the cluster's HardwareConfig CR is
+  # unavailable at collection time - testimpl.py overrides this from
+  # localMaxHoldoverOffset when it is.
+  #
+  # No holdover-duration/s here: this SUT's HardwareConfig declares an
+  # offset-based holdover budget (localHoldoverTimeout == 0), not a
+  # time-based one, so there is no fixed target duration to assert -
+  # see BCHoldoverTimeErrorAnalyzer.
+  max-time-error/ns: 500
+  # Holdover window identification: the clockClass values this deployment's
+  # T-BC announces between leaving locked and reaching freerun (the same
+  # ladder holdover-clock-class validates). The freerun class is excluded
+  # from the window - the budget is exhausted once it is reached.
+  holdover-clock-classes: [135, 165, 248]
+  freerun-clock-class: 248

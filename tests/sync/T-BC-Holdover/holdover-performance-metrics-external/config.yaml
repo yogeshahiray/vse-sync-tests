@@ -1,2 +1,9 @@
 ---
 display_name: "Report T-BC holdover performance metrics (externally measured)"
+parameters:
+  # Holdover window identification: the clockClass values this deployment's
+  # T-BC announces between leaving locked and reaching freerun (the same
+  # ladder holdover-clock-class validates). The freerun class is excluded
+  # from the window - the budget is exhausted once it is reached.
+  holdover-clock-classes: [135, 165, 248]
+  freerun-clock-class: 248

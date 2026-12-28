@@ -24,20 +24,26 @@ from an independent measurement, not the SUT's own projection.
 A boundary clock's own GRANDMASTER_SETTINGS_NP reflects its local-GM
 settings, not what it is actually relaying downstream, so - as with
 `holdover-entry-time` and `holdover-clock-class` - the holdover window is
-identified from the clockClass the jumphost polls externally via PMC GET
-PARENT_DATA_SET (any of the four holdover tiers - in-spec or out-of-spec -
-counts, matching the scope of the DPLL's single holdover state, which does
-not itself distinguish tiers).
+identified from the clockClass the T-BC announces in its downstream
+Announce messages, captured off the wire on the jumphost via `tcpdump`.
+The window is the deployment's configured holdover ladder (any
+`holdover-clock-classes` value other than `freerun-clock-class` counts,
+matching the scope of the DPLL's single holdover state, which does not
+itself distinguish tiers): unlike T-GM's fixed GNSS-loss states, the
+telecom-profile classes a T-BC self-declares are deployment-configurable
+(e.g. 135/165/248), so a window hardcoded to the T-GM values would never
+match.
 
 The jumphost's free-running `ptp4l` monitor logs its own timestamps as
-CLOCK_MONOTONIC (seconds since the jumphost booted), not wall-clock time, so
-they do not share a timeline with the clockClass series (also captured on
-the jumphost, but timestamped by the PMC-polling loop's own wall clock)
-until converted. The test harness captures the jumphost's
+CLOCK_MONOTONIC (seconds since the jumphost booted), not wall-clock time,
+so they do not share a timeline with the clockClass series (also captured
+on the jumphost, but timestamped by `tcpdump` against its own wall clock -
+which stays GNSS-synchronized throughout the run) until converted. The
+test harness captures the jumphost's
 wall-clock-to-monotonic offset once per run (one offset covers the whole
 jumphost, since CLOCK_MONOTONIC is shared system-wide) and this test adds it
 to every jumphost monitor-log sample's timestamp before cross-referencing
-the two streams.
+the two streams. plot.py renders both series on one line chart.
 
 Like the other T-BC-Holdover tests, this requires the test harness to
 intentionally stop the jumphost's grandmaster part way through data
@@ -72,13 +78,13 @@ requirements.
 
 == Scope
 
-* Cross-reference the externally-polled clockClass series against the
+* Cross-reference the externally-captured clockClass series against the
   externally-measured downstream port time error, pairing each external
   time-error sample with the most recently reported clockClass at or
   before it
 * Verify at least one externally-measured sample is paired with a holdover
-  clockClass (in-spec or out-of-spec) at some point after the
-  upstream-PTP-loss event
+  clockClass (any configured holdover class other than freerun) at some
+  point after the upstream-PTP-loss event
 * Report the observed holdover duration (time spent classified holdover),
   noting whether the clock exited holdover within the observation window or
   the window simply ended first
@@ -90,7 +96,8 @@ requirements.
 == Out of scope
 
 * Grading the reported metrics against any fixed numeric target - see
-  `holdover-time-error` for the KPI check that does
+  `holdover-time-error` and `holdover-time-error-external` for the KPI
+  checks that do
 * Independent validation of the test environment
 * Independent validation of the SUT
 * Provision of the SUT or the external measurement device
@@ -102,16 +109,16 @@ requirements.
 == Acceptance criteria
 
 1. At least one externally-measured sample is paired with a holdover
-   clockClass after the upstream-PTP-loss event
+   clockClass (other than freerun) after the upstream-PTP-loss event
 2. The observed holdover duration, offset statistics and drift rate are
    reported in the test's analysis output
 
 == Test procedure
 
 1. Establish normal, locked conditions on the SUT
-2. On an external jumphost wired to a downstream port under test, run
-   `ptp4l` in free-running monitor mode, and separately poll it via PMC GET
-   PARENT_DATA_SET for the relayed clockClass
+2. On an external jumphost wired to the downstream port under test, keep
+   its clock GNSS-synchronized, run `ptp4l` in free-running monitor mode,
+   and dump the port's PTP Announce messages with `tcpdump`
 3. Stop the jumphost's grandmaster and record the timestamp at which this
    was done
 4. Continue capturing samples

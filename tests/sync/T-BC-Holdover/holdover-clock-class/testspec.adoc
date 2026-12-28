@@ -21,9 +21,10 @@ config.yaml) rather than fixed, since - unlike a T-GM's GNSS-loss states -
 there is no single value this project asserts applies universally.
 
 As with `holdover-entry-time`, the clockClass series is captured externally
-via PMC GET PARENT_DATA_SET against a jumphost-side monitor, since a
-boundary clock's own GRANDMASTER_SETTINGS_NP reflects local-GM settings, not
-what it is actually relaying downstream.
+off the wire: the jumphost dumps the T-BC's downstream Announce messages
+via `tcpdump` and parses the grandmaster clockClass each one carries,
+since a boundary clock's own GRANDMASTER_SETTINGS_NP reflects local-GM
+settings, not what it is actually relaying downstream.
 
 IMPORTANT: It is critical to note that the results of this test are only valid
 when both the test environment and the System Under Test (SUT) have been
@@ -71,8 +72,8 @@ falsely "in spec" indefinitely.
 == Test procedure
 
 1. Establish normal, locked conditions
-2. Begin capturing PMC GET PARENT_DATA_SET samples from the jumphost-side
-   monitor
+2. On an external jumphost wired to the downstream port under test, dump
+   the port's PTP Announce messages with `tcpdump`
 3. Stop the jumphost's grandmaster and record the timestamp at which this
    was done
 4. Continue capturing samples for long enough to observe the clockClass

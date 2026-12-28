@@ -12,10 +12,13 @@ other KPI tests, so its timestamp is supplied via a side-channel JSON file
 (written by the harness at the moment it stops the jumphost's ptp4l-gm
 service) rather than derived from the collected data.
 
-The clockClass series itself is captured externally, via PMC GET
-PARENT_DATA_SET against an independent monitor wired to one of the SUT's
-downstream ports - the SUT's own GRANDMASTER_SETTINGS_NP reflects local-GM
-settings, not what a boundary clock is actually relaying downstream.
+The clockClass series itself is captured externally off the wire: the
+jumphost dumps the T-BC's downstream Announce messages via tcpdump (see
+cmd/e2e.sh capture_downstream_time_error and
+vse_sync_pp.parsers.tcpdump_announce_clock_class) - exactly what a
+downstream peer would see - since the SUT's own GRANDMASTER_SETTINGS_NP
+reflects local-GM settings, not what a boundary clock is actually relaying
+downstream.
 
 Use a symbolic link to specify this file as the reference implementation for a test.
 """
@@ -31,15 +34,15 @@ import yaml
 from vse_sync_pp.common import open_input, print_loj
 from vse_sync_pp.analyzers.analyzer import Config
 from vse_sync_pp.analyzers.bc_holdover import BCHoldoverClockClassAnalyzer
-from vse_sync_pp.parsers.pmc import ClockClassParser
+from vse_sync_pp.parsers.tcpdump_announce_clock_class import AnnounceClockClassParser
 
 CONFIG_PATH = joinpath(dirname(__file__), 'config.yaml')
 
 
-def refimpl(phc_input, event_input, encoding='utf-8'):
+def refimpl(announce_input, event_input, encoding='utf-8'):
     """Execute test and return results."""
-    with open_input(phc_input, encoding=encoding) as fid:
-        rows = list(ClockClassParser().canonical(fid))
+    with open_input(announce_input, encoding=encoding) as fid:
+        rows = list(AnnounceClockClassParser().parse(fid))
 
     with open(event_input, encoding=encoding) as fid:
         fault_timestamp = Decimal(str(json.load(fid)['jumphost_ptp_loss_timestamp']))
@@ -63,10 +66,10 @@ def refimpl(phc_input, event_input, encoding='utf-8'):
 def main():
     """Run this test and print test output as JSON to stdout"""
     aparser = ArgumentParser(description=main.__doc__)
-    aparser.add_argument('phc_input', help="jumphost-captured clockClass data file")
+    aparser.add_argument('announce_input', help="jumphost-captured Announce tcpdump capture file")
     aparser.add_argument('event_input', help="jumphost PTP-loss event timestamp JSON file")
     args = aparser.parse_args()
-    output = refimpl(args.phc_input, args.event_input)
+    output = refimpl(args.announce_input, args.event_input)
     if not print_loj(output):
         sys.exit(1)
 
