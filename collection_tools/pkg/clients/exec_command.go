@@ -23,6 +23,15 @@ import (
 const (
 	startTimeoutDefault    = 5 * time.Second
 	deletionTimeoutDefault = 10 * time.Minute
+	// execStreamTimeout bounds each `oc exec`-style stream: unlike the
+	// regular API calls (bounded by the rest config's 10s client timeout),
+	// the SPDY upgrade used by remotecommand goes through the transport
+	// directly, so a dead or wedged kube-apiserver connection would
+	// otherwise block the poll forever - which stalls the poller and, with
+	// it, the whole collector (see CollectorRunner.watchdog). Every command
+	// run through this path completes in well under a second normally, so
+	// a stuck poll pays this timeout once and retries on the next poll.
+	execStreamTimeout = 30 * time.Second
 )
 
 type ExecContext interface {
@@ -139,7 +148,12 @@ func (c *ContainerExecContext) execCommand(command []string, buffInPtr *bytes.Bu
 		}
 	}
 
-	err = exec.StreamWithContext(context.TODO(), streamOptions)
+	// Bound the stream (see execStreamTimeout): context.TODO() would let a
+	// wedged connection block this call - and therefore the poller - forever.
+	streamCtx, cancelStream := context.WithTimeout(context.Background(), execStreamTimeout)
+	defer cancelStream()
+
+	err = exec.StreamWithContext(streamCtx, streamOptions)
 	stdout, stderr = buffOut.String(), buffErr.String()
 
 	if err != nil {

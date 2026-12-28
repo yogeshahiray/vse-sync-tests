@@ -244,6 +244,14 @@ func (runner *CollectorRunner) Run( //nolint:funlen // allow a slightly long fun
 	runner.initialise(constuctor, requestedDuration)
 	runner.start()
 
+	// A poller blocked on a dead API connection (e.g. a transient
+	// kube-apiserver outage on the SUT) never observes endTime, which
+	// would make the whole process outlive the requested duration and
+	// stall the test pipeline waiting on it. The watchdog enforces the
+	// deadline regardless: the run then ends with whatever data was
+	// captured up to that point.
+	go runner.watchdog(requestedDuration)
+
 	// Use wg count to know if any collectors are running.
 	for (runner.runningCollectorsWG.GetCount() + runner.runningAnnouncersWG.GetCount()) > 0 {
 		log.Debugf("Main Loop ")
@@ -280,4 +288,35 @@ func (runner *CollectorRunner) Run( //nolint:funlen // allow a slightly long fun
 
 	err := constuctor.Callback.CleanUp()
 	utils.IfErrorExitOrPanic(err)
+}
+
+// watchdog enforces the requested collection duration even when a
+// collector is stuck: pollers only observe endTime from their polling
+// loop, so one blocked on a dead API connection (which no longer reads
+// its quit channel either) would otherwise keep the process - and the
+// test pipeline waiting on it - alive indefinitely. Forward the quit
+// signal to everything still running once the deadline plus a grace
+// period has passed, then force-exit if that wasn't enough.
+func (runner *CollectorRunner) watchdog(requestedDuration time.Duration) {
+	const shutdownGrace = time.Minute
+
+	<-time.After(requestedDuration + shutdownGrace)
+
+	log.Warnf("Collectors still running %s after the requested duration; shutting them down", shutdownGrace)
+	for collectorName, quit := range runner.collectorQuitChannel {
+		select {
+		case quit <- syscall.SIGTERM:
+			log.Infof("Forwarded shutdown to collector %s", collectorName)
+		default:
+			// Already signalled (or the collector never got going): a
+			// stuck collector won't read this anyway - the force-exit
+			// below is the real guarantee.
+		}
+	}
+
+	const forceExitGrace = time.Minute
+
+	<-time.After(forceExitGrace)
+
+	log.Fatalf("Collectors failed to shut down within %s of the collection deadline; exiting with partial data", forceExitGrace)
 }
