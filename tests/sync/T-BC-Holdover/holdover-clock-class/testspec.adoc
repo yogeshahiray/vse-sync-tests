@@ -2,7 +2,7 @@ ifdef::env-github[]
 :important-caption: :heavy_exclamation_mark:
 endif::[]
 
-= T-BC Holdover: Holdover clock class
+= T-BC Holdover: Holdover clock class (externally measured)
 
 This test verifies a project-defined Key Performance Indicator (KPI) for the
 T-BC: the clockClass progression it relays/self-declares downstream through

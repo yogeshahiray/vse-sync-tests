@@ -1,5 +1,5 @@
 ---
-display_name: "Verify T-BC holdover clock class progresses to freerun"
+display_name: "Verify T-BC holdover clock class progresses to freerun (externally measured)"
 parameters:
   # IEEE 1588 / ITU-T G.8275.1 telecom-profile values a T-BC may advertise
   # once it self-declares as grandmaster after losing its upstream PTP

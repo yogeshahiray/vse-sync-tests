@@ -1,4 +1,4 @@
 ---
-display_name: "Verify T-BC holdover entry time meets KPI target"
+display_name: "Verify T-BC holdover entry time meets KPI target (externally measured)"
 parameters:
   max-entry-time/s: 30

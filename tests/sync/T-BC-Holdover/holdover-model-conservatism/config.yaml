@@ -1,5 +1,5 @@
 ---
-display_name: "Verify T-BC holdover time-error model is conservative"
+display_name: "Verify T-BC holdover time-error model is conservative (externally measured)"
 parameters:
   # Stated measurement uncertainty (U) of the external measurement setup
   # (jumphost capture plus PHC timestamping). Override with the value

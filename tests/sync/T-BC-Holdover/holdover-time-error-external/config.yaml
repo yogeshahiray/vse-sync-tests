@@ -1,5 +1,5 @@
 ---
-display_name: "Verify externally-measured T-BC holdover time error meets KPI target"
+display_name: "Verify T-BC holdover time error meets KPI target (externally measured)"
 parameters:
   # Fallback value, used only if the cluster's HardwareConfig CR is
   # unavailable at collection time - testimpl.py overrides this from
