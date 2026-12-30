@@ -2,9 +2,12 @@
 
 """Analyze T-BC/T-TSC Class C noise tolerance (PERF-TBC002-R1/R2)"""
 
+import numpy as np
 from pandas import DataFrame
 
 from .analyzer import Analyzer
+from .holdover import _dataframe
+from .pmc import STATE_LOCKED
 from .ptp4l import _port_dataframe
 
 LOCKED_STATES = frozenset({'s2', 's3'})
@@ -21,26 +24,65 @@ def _master_dataframe(rows):
     return frame
 
 
+def _cloud_event_dataframe(rows):
+    """Return a `DataFrame` of published CloudEvents, sorted by timestamp"""
+    columns = ('timestamp', 'event_type', 'latency_ns')
+    rows = list(rows)
+    frame = DataFrame.from_records(rows, columns=columns) if rows else DataFrame(columns=columns)
+    if not frame.empty:
+        frame['timestamp'] = frame['timestamp'].apply(float)
+        frame.sort_values('timestamp', inplace=True, ignore_index=True)
+    return frame
+
+
+def _fit_step_amplitudes(frame, steps):
+    """Return the per-step fitted amplitude (ns) of each stimulus tone in
+    `frame`'s time-error series, or None if it cannot be fit.
+
+    Alignment-free: rather than windowing the series around each step
+    (which would need the series' CLOCK_MONOTONIC timestamps aligned to
+    the sweep's wall-clock events), every configured tone frequency is
+    fit jointly - DC plus a sine/cosine pair per step - across the whole
+    series at once. Each tone occupies a known fraction of the series
+    (its dwell), so its segment amplitude is the fitted coefficient
+    rescaled by series-duration/dwell; the joint solve accounts for
+    cross-talk between the (near-)neighbouring tone frequencies.
+    """
+    if frame is None or frame.empty or not steps:
+        return None
+    t = frame.timestamp.to_numpy(dtype=float)
+    y = frame.terror.to_numpy(dtype=float)
+    n_basis = 1 + 2 * len(steps)
+    if len(t) < 2 * n_basis:
+        return None
+    t = t - t[0]
+    design = np.empty((len(t), n_basis))
+    design[:, 0] = 1.0
+    for i, step in enumerate(steps):
+        design[:, 1 + 2 * i] = np.sin(2.0 * np.pi * step['hz'] * t)
+        design[:, 2 + 2 * i] = np.cos(2.0 * np.pi * step['hz'] * t)
+    coeff, _residuals, rank, _sv = np.linalg.lstsq(design, y, rcond=None)
+    if rank != n_basis:
+        return None
+    total = float(t[-1])
+    amplitudes = []
+    for i, step in enumerate(steps):
+        raw = float(np.hypot(coeff[1 + 2 * i], coeff[2 + 2 * i]))
+        amplitudes.append(raw * total / step['dwell_s'] if step['dwell_s'] else None)
+    return amplitudes
+
+
 class NoiseToleranceAnalyzer():
     """Analyze whether a T-BC/T-TSC tolerates upstream input noise at the
     G.8271.1 network limit (clause 7.3) without losing lock, switching
     reference, or raising an alarm.
-
-    The noise itself is applied by external test equipment (a PTP
-    impairment generator or analyser in emulated-GM mode) for the whole
-    observation period - this harness has no such generator, so the
-    stimulus and its conformance to the G.8271.1 mask must be verified
-    independently by that equipment; this analyzer only judges the SUT's
-    response, from data already collected by this harness.
 
     Two rows of evidence come from the SUT's own daemon log:
 
     - the SUT's own upstream-facing ptp4l port's time-error series (the
       same `ptp4l/time-error` rows `OffsetToGrandmasterAnalyzer` uses),
       whose `state` column must stay in the locked set the whole window -
-      any excursion is treated as the "alarm"/loss-of-lock evidence, since
-      this harness has no separate feed of Prometheus alerts or Kubernetes
-      events to consult directly
+      any excursion is treated as the "alarm"/loss-of-lock evidence
     - the SUT's BMCA best-master-clock selection events
       (`SelectedMasterParser`): this line is only logged on (re)selection,
       so an unchanging clock identity across every event seen - including
@@ -49,27 +91,65 @@ class NoiseToleranceAnalyzer():
 
     A third, optional row of evidence is a downstream port's externally
     captured time error (the same capture `DownstreamTimeErrorAnalyzer`
-    uses) - reported for context only, exactly as G.8273.2 specifies no
-    output limit under tolerance conditions: clean output while the input
-    is at the network limit is evidence the clock tolerated the noise, but
-    it is not itself a pass/fail criterion here.
+    uses) - recorded for context, exactly as G.8273.2 specifies no output
+    limit under tolerance conditions: clean output while the input is at
+    the network limit is evidence the clock tolerated the noise, but it
+    is not itself a pass/fail criterion here.
+
+    When the harness itself applied the stimulus (the sweep event log of
+    cmd/e2e.sh's noise sweep, wired through the grandmaster's
+    NOISE_GEN_NP management ID), three further verdict criteria apply:
+
+    - the T-BC must stay locked externally too: every downstream Announce
+      it relays during the sweep must carry the upstream GM's clockClass
+      (6) - a class change is a holdover entry, exactly what a tolerance
+      test must catch, and the servo-state check above cannot see it
+    - no CloudEvent may be published during the sweep:
+      cloud-event-proxy publishes only on state changes, so any event in
+      the window is an alarm/state change
+    - the applied stimulus must be evidenced by measurement: each step's
+      tone is fit on both the upstream series (the input as seen at the
+      receiving port) and the downstream capture (the T-BC's output), and
+      their fitted amplitudes must jointly reach a floor fraction of the
+      configured amplitude. This works at every frequency because the two
+      measurements are complementary - upstream measures the stimulus
+      minus what the clock tracked, downstream what it tracked - so at
+      least one of them carries most of the stimulus everywhere (their
+      magnitudes sum to at least the stimulus by the triangle
+      inequality). A tolerance test that does not evidence the noise it
+      applied proves nothing about tolerance.
+
+    An interrupted sweep still yields a verdict when a criterion already
+    fired - the failure happened during stimulus the sweep did apply -
+    while a clean but interrupted sweep stays inconclusive: it cannot
+    show the full mask was tolerated. The analysis marks the sweep's
+    completeness and the step the interruption cut short.
     """
+
     id_ = 'ptp4l/noise-tolerance'
     locked = LOCKED_STATES
 
     def __init__(self, config):
         self._transient = config.parameter('transient-period/s')
         self._duration_min = config.parameter('min-test-duration/s')
+        try:
+            self._evidence_floor = float(config.parameter('stimulus-evidence-floor'))
+        except KeyError:
+            self._evidence_floor = 0.5
         self._upstream = None
         self._master_events = None
         self._downstream = None
+        self._announce = None
+        self._cloud_events = None
+        self._sweep = None
         self._result = None
         self._reason = None
         self._timestamp = None
         self._duration = None
         self._analysis = None
 
-    def collect(self, upstream_rows, master_events, downstream_rows=()):
+    def collect(self, upstream_rows, master_events, downstream_rows=(),
+                announce_rows=(), cloud_event_rows=(), sweep_events=()):
         """Collect data.
 
         `upstream_rows` and `master_events` come from the SUT's own daemon
@@ -80,7 +160,14 @@ class NoiseToleranceAnalyzer():
 
         `downstream_rows`, if given, is a sequence of ptp4l time-error rows
         from an externally captured downstream port (as used by
-        DownstreamTimeErrorAnalyzer) - reported for context only.
+        DownstreamTimeErrorAnalyzer) - recorded for context only, and used
+        to evidence the applied stimulus when one was configured.
+
+        `announce_rows` (AnnounceClockClassParser), `cloud_event_rows`
+        (EventLatencyParser) and `sweep_events` (the harness sweep
+        script's JSONL event records) enable the stimulus-applied verdict
+        criteria; without a sweep there is no stimulus to verify against
+        and the analyzer judges only the SUT's response, as before.
         """
         self._upstream = _port_dataframe(upstream_rows)
         if not self._upstream.empty:
@@ -88,6 +175,98 @@ class NoiseToleranceAnalyzer():
             self._upstream = self._upstream[self._upstream.timestamp >= tstart].reset_index(drop=True)
         self._master_events = _master_dataframe(master_events)
         self._downstream = _port_dataframe(downstream_rows) if downstream_rows else DataFrame()
+        self._announce = _dataframe(
+            announce_rows,
+            ('timestamp', 'clock_class', 'clockAccuracy', 'offsetScaledLogVariance'),
+        )
+        self._cloud_events = _cloud_event_dataframe(cloud_event_rows)
+        self._sweep = sorted(sweep_events, key=lambda event: float(event['epoch'])) if sweep_events else []
+
+    def _sweep_bounds(self, *frames):
+        """Return (start_epoch, end_epoch, complete) of the sweep, or
+        ("error", reason).
+
+        An incomplete sweep (no sweep_end event, or one not marked
+        complete) still yields bounds: the window closes at the last
+        captured data of `frames`, and the returned `complete` flag
+        records the truncation. A clean but truncated sweep stays
+        inconclusive - an interrupted run cannot show the full mask was
+        tolerated - but a criterion that already fired stands: the
+        failure happened during stimulus the sweep did apply.
+        """
+        starts = [e for e in self._sweep if e.get('event') == 'sweep_start']
+        if not starts:
+            return ("error", "incomplete sweep: no start event")
+        start = float(starts[0]['epoch'])
+        ends = [e for e in self._sweep if e.get('event') == 'sweep_end']
+        if ends and ends[-1].get('complete', False):
+            return (start, float(ends[-1]['epoch']), True)
+        last = [float(f.timestamp.iloc[-1]) for f in frames
+                if f is not None and not f.empty]
+        if not last:
+            return ("error", "incomplete sweep: no data captured after the sweep started")
+        return (start, max(last), False)
+
+    def _steps(self):
+        """Return the sweep's stimulus step records"""
+        return [e for e in self._sweep if e.get('event') == 'tone']
+
+    def _stimulus_verdict(self, start_epoch, end_epoch, complete=True):
+        """Verdict criteria that apply when the harness applied the stimulus"""
+        # The T-BC must stay locked externally: every Announce relayed
+        # during the sweep carries the upstream GM's clockClass.
+        if self._announce.empty:
+            return ("error", "no clockClass data during the sweep")
+        before = self._announce[self._announce.timestamp < start_epoch]
+        if before.empty:
+            return ("error", "no clockClass data before the sweep")
+        if before.iloc[-1].clock_class != STATE_LOCKED:
+            return ("error", "T-BC not locked before the sweep")
+        during = self._announce[
+            (self._announce.timestamp >= start_epoch)
+            & (self._announce.timestamp <= end_epoch)]
+        if during.empty:
+            return ("error", "no clockClass data during the sweep")
+        if (during.clock_class != STATE_LOCKED).any():
+            return (False, "clock class left locked during the sweep")
+
+        # cloud-event-proxy publishes only on state changes, so any event
+        # in the window is an alarm/state change.
+        events = self._cloud_events[
+            (self._cloud_events.timestamp >= start_epoch)
+            & (self._cloud_events.timestamp <= end_epoch)]
+        if len(events):
+            return (False, f"cloud event raised during the sweep "
+                           f"({events.iloc[0].event_type})")
+
+        if not complete:
+            # Nothing failed before the interruption, but the remaining
+            # steps of the mask were never applied: inconclusive.
+            return ("error", f"incomplete sweep: interrupted after stimulus step "
+                             f"{len(self._steps())}; nothing failed before the "
+                             f"interruption, but the remaining steps of the mask "
+                             f"were never applied")
+
+        # The applied stimulus must be evidenced by measurement (see the
+        # class docstring): the complementary upstream/downstream fits
+        # must jointly reach the configured amplitude for every step.
+        if self._downstream.empty:
+            return ("error", "no downstream capture to evidence the applied stimulus")
+        steps = self._steps()
+        if not steps:
+            return ("error", "sweep recorded no stimulus steps")
+        upstream_amplitudes = _fit_step_amplitudes(self._upstream, steps)
+        downstream_amplitudes = _fit_step_amplitudes(self._downstream, steps)
+        if upstream_amplitudes is None or downstream_amplitudes is None:
+            return ("error", "stimulus steps cannot be fit on the measured series")
+        self._step_amplitudes = (upstream_amplitudes, downstream_amplitudes)
+        for step, up, down in zip(steps, upstream_amplitudes, downstream_amplitudes):
+            configured = float(step['amp_ns'])
+            evidenced = (up or 0.0) + (down or 0.0)
+            if evidenced < self._evidence_floor * configured:
+                return ("error", f"stimulus not evidenced at {step['hz']} Hz "
+                                 f"({evidenced:.1f} ns measured of {configured:.1f} ns configured)")
+        return (True, None)
 
     def _verdict(self, data):
         if data is None or data.empty:
@@ -100,6 +279,11 @@ class NoiseToleranceAnalyzer():
             return (False, "lost lock")
         if len(self._master_events.clock_id.unique()) > 1:
             return (False, "reference switch detected")
+        if self._sweep:
+            bounds = self._sweep_bounds(self._announce, self._downstream, self._upstream)
+            if bounds[0] == "error":
+                return (bounds[0], bounds[1])
+            return self._stimulus_verdict(*bounds)
         return (True, None)
 
     def _test(self):
@@ -134,6 +318,66 @@ class NoiseToleranceAnalyzer():
             analysis['output_time_error/ns'] = Analyzer._statistics(self._downstream.terror, 'ns')
         else:
             analysis['output_time_error/ns'] = None
+
+        if self._sweep:
+            bounds = self._sweep_bounds(self._announce, self._downstream, self._upstream)
+            if bounds[0] == "error":
+                analysis['sweep_start'] = None
+            else:
+                start, end, complete = bounds
+                analysis['sweep_start'] = Analyzer._timestamp_from_dec(start)
+                analysis['sweep'] = {
+                    'start': Analyzer._timestamp_from_dec(start),
+                    'end': Analyzer._timestamp_from_dec(end),
+                    'complete': complete,
+                }
+            steps = self._steps()
+            amplitudes = getattr(self, '_step_amplitudes', None)
+            if amplitudes:
+                upstream_amplitudes, downstream_amplitudes = amplitudes
+            elif steps:
+                # The verdict may have short-circuited before the evidence
+                # gate (a failed criterion, or a truncated sweep): the fits
+                # are still the report's evidence, so compute them here.
+                upstream_amplitudes = _fit_step_amplitudes(self._upstream, steps)
+                downstream_amplitudes = _fit_step_amplitudes(self._downstream, steps)
+            else:
+                upstream_amplitudes, downstream_amplitudes = None, None
+            analysis['stimulus'] = {
+                'evidence-floor': self._evidence_floor,
+                'steps': [
+                    {
+                        'hz': step['hz'],
+                        'configured-peak/ns': float(step['amp_ns']),
+                        'configured-peak-to-peak/ns': 2.0 * float(step['amp_ns']),
+                        'dwell/s': float(step['dwell_s']),
+                        # A step cut short by the interruption has its fit
+                        # underestimate the amplitude (the fit rescales by
+                        # the full dwell), so it is marked for the reader.
+                        'truncated': bool(
+                            bounds[0] != "error"
+                            and float(step['epoch']) + float(step['dwell_s']) > bounds[1]),
+                        'upstream-amplitude/ns': (
+                            round(upstream_amplitudes[i], 3)
+                            if upstream_amplitudes and upstream_amplitudes[i] is not None else None),
+                        'downstream-amplitude/ns': (
+                            round(downstream_amplitudes[i], 3)
+                            if downstream_amplitudes and downstream_amplitudes[i] is not None else None),
+                    }
+                    for i, step in enumerate(steps)
+                ],
+            }
+            if not self._cloud_events.empty and bounds[0] != "error":
+                during = self._cloud_events[
+                    (self._cloud_events.timestamp >= bounds[0])
+                    & (self._cloud_events.timestamp <= bounds[1])]
+                analysis['cloud_events_in_sweep'] = [
+                    {
+                        'timestamp': Analyzer._timestamp_from_dec(row.timestamp),
+                        'event_type': row.event_type,
+                    }
+                    for _, row in during.iterrows()
+                ]
         self._analysis = analysis
 
     @property

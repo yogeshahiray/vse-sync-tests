@@ -1,0 +1,125 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= T-BC KPI: PERF-TBC003-R1: Noise Transfer Bandwidth (externally measured)
+
+This test verifies a project-defined Key Performance Indicator (KPI) for the
+T-BC: the bandwidth of its noise transfer characteristic - the frequency at
+which the T-BC's output response to a sinusoidal input time error falls
+3 dB below its low-frequency (DC) gain - must lie between 0.05 Hz and
+0.1 Hz.
+
+The stimulus is applied at the PTP input: the test harness drives the
+jumphost grandmaster's noise generator (the `NOISE_GEN_NP` management
+ID, implemented by the noise-capable linuxptp build deployed on the
+jumphost - see cmd/e2e.sh `run_noise_transfer_sweep`) through a sequence
+of sinusoidal time-error tones, each at a fixed peak amplitude, at a
+grid of frequencies bracketing the 0.05-0.1 Hz region with points on
+both sides of it. The generator adds each tone to the Sync/Follow_Up
+correction field and subtracts it from Delay_Resp, so the T-BC's servo
+observes pure time error while its path delay measurement stays
+unperturbed. The harness verifies every SET response and guarantees
+injection-off on completion, interruption or failure.
+
+The response is measured externally on **each downstream port**: a
+free-running monitor on the jumphost, hardware-timestamped against the
+same GNSS-disciplined PHC the transmitter references, logs each
+downstream port's time error at 16 Hz. The SUT may have different servo
+paths downstream (the primary port's PHC is often disciplined directly
+by ptp4l's PI servo while others are steered via DPLL → ts2phc), so
+each port can yield a different transfer characteristic — one test per
+port, following the bc mode's downstream-master-port-* per-port pattern.
+Each tone's output amplitude is recovered by a joint
+DC + sine + cosine least-squares fit over its measurement window (after
+a per-tone recovery period that lets the servo transient decay), with
+ptp4l's per-sample path delay subtraction undone against the mean
+delay. The per-tone gain is 20*log10 of the ratio of output amplitude
+to injected amplitude, and a first-order low-pass model
+`gain(f) = G0 - 10*log10(1 + (f/fc)^2)` is fitted to the measured
+gains. The fitted `fc` - the frequency where the gain falls 3 dB below
+the fitted DC gain `G0` - is the noise transfer bandwidth, located by
+interpolation across the frequency grid rather than by assertion at a
+single frequency.
+
+The monitor logs its own timestamps as CLOCK_MONOTONIC (seconds since
+the jumphost booted), not wall-clock time, while the sweep events and
+the Announce dump's tcpdump timestamps are wall-clock time. The test
+harness captures the jumphost's wall-clock-to-monotonic offset once per
+run and this test adds it to every monitor-log sample's timestamp
+before cross-referencing the streams. plot.py renders the measured
+per-tone gains, the fitted characteristic, the -3 dB reference and the
+target window on one chart.
+
+IMPORTANT: It is critical to note that the results of this test are only valid
+when both the test environment and the System Under Test (SUT) have been
+independently validated. While requirements on their acceptability are not
+defined here, it is noted that they include timestamping accuracy.
+
+== Goal
+
+Verify that the T-BC's noise transfer bandwidth - the -3 dB point of its
+fitted noise transfer characteristic - lies within the 0.05-0.1 Hz window,
+with the frequency grid fine enough to resolve the interpolated bandwidth
+to better than the window itself.
+
+== Scope
+
+* Verify the T-BC is locked (clockClass 6 relayed in downstream Announce
+  messages) immediately before the sweep starts
+* Exclude any tone during which the T-BC's announced clockClass left 6
+  from the fit, and report those lock losses as observations (repeated
+  lock loss under a noise stimulus is the noise-tolerance test's
+  verdict, PERF-TBC002-R1/R2, not this test's - but data measured while
+  alarm-flapping cannot certify the transfer characteristic)
+* Apply sinusoidal input time error at the configured frequency grid and
+  amplitude, and verify every tone was injected and finally disabled
+* Fit each locked tone's output amplitude externally, compute the
+  per-tone gain, and fit the transfer characteristic
+* Report the frequency grid, the dwell per point, the fitted bandwidth,
+  and the uncertainty U of the fitted bandwidth (twice the standard
+  deviation over seeded bootstrap resamples of the per-tone gains)
+
+== Out of scope
+
+* Independent validation of the test environment
+* Independent validation of the SUT
+* Provision SUT
+* G.8273.2 Table VI.4 mask compliance at the standard tone set and
+  amplitude (a transfer sweep; see the `noise_transfer.py` workflow in
+  the noise-capable linuxptp build)
+* Noise tolerance limits, alarms, reference switches or holdover
+  behaviour under the stepped G.8271.1 stimulus (see `noise-tolerance`,
+  PERF-TBC002-R1/R2)
+* The exact transfer function shape beyond the first-order model used
+  to locate the -3 dB point
+
+== Acceptance criteria
+
+1. The T-BC relays clockClass 6 immediately before the sweep
+2. The sweep completes: all configured tones were injected and
+   confirmed by the grandmaster, and injection was disabled at the end
+3. At least `min-tones` tones hold lock throughout and produce valid
+   amplitude fits spanning both sides of the -3 dB crossing
+4. The frequency grid resolves the -3 dB crossing to better than the
+   0.05-0.1 Hz window (the bracket around the crossing is narrower
+   than the window); otherwise the result is inconclusive
+5. The fitted bandwidth lies between 0.05 Hz and 0.1 Hz
+
+== Test procedure
+
+1. Establish normal, locked conditions on the SUT, with the
+   noise-capable grandmaster armed on the jumphost (see README) and the
+   free-running monitor capturing the downstream port
+2. After the monitors settle, the harness verifies the grandmaster
+   supports the noise generator and the T-BC is locked, then injects
+   each tone in the frequency grid in turn, holding each for its
+   recovery period plus measurement dwell
+3. After the final tone the harness disables injection
+4. Fit each tone's output amplitude from the monitor log over its
+   measurement window, compute the per-tone gain against the injected
+   amplitude, fit the first-order transfer characteristic, and locate
+   the -3 dB bandwidth
+5. Verify the acceptance criteria against the fitted bandwidth,
+   reporting the frequency grid, dwell per point, fitted bandwidth and
+   U

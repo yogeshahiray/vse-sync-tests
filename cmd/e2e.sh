@@ -82,20 +82,22 @@ HOLDOVER_WINDOW="${HOLDOVER_WINDOW:-90}" # seconds the outage lasts before being
 # measurement of each downstream port's time error and clock class: a
 # jumphost wired to the SUT's downstream ports runs its own ptp4l in
 # free-running monitor mode (so it observes offset without disciplining its
-# own clock) on each one, and - in "gm"/"bc-holdover" mode - dumps each
-# port's Announce messages via tcpdump. The jumphost stays synchronized to
-# the GNSS constellation throughout the run (its GNSS discipline is
-# independent of its ptp4l-gm.service), so in "bc-holdover" mode - where
-# that service is stopped part way through to induce holdover - the
-# monitors' offset stays a measurement against real time, and the dumped
+# own clock) on each one, and - in "gm"/"bc-holdover"/"bc-noise" mode -
+# dumps each port's Announce messages via tcpdump. The jumphost stays
+# synchronized to the GNSS constellation throughout the run (its GNSS
+# discipline is independent of its ptp4l-gm.service), so in "bc-holdover"
+# mode - where that service is stopped part way through to induce holdover -
+# the monitors' offset stays a measurement against real time, and the dumped
 # Announce body's grandmaster clockClass is the clock-class data source for
-# the holdover tests: exactly what a downstream peer would see. This can't
-# be verified from inside the SUT itself, so it requires a separate host
-# reachable over SSH. All configuration comes via environment variables
-# (not flags) so this can be driven from a container. In "gm"/"bc" mode,
-# leaving JUMPHOST_IP unset skips this capture and its tests entirely;
-# "bc-holdover" mode requires it, since its tests have no other data
-# source.
+# the holdover tests: exactly what a downstream peer would see. In
+# "bc-noise" mode the same machinery measures the T-BC's noise transfer
+# response while the harness injects time-error tones into its input. This
+# can't be verified from inside the SUT itself, so it requires a separate
+# host reachable over SSH. All configuration comes via environment
+# variables (not flags) so this can be driven from a container. In
+# "gm"/"bc" mode, leaving JUMPHOST_IP unset skips this capture and its
+# tests entirely; "bc-holdover"/"bc-noise" modes require it, since their
+# tests have no other data source.
 JUMPHOST_IP="${JUMPHOST_IP:-}"
 JUMPHOST_SSH_USER="${JUMPHOST_SSH_USER:-root}"
 JUMPHOST_SSH_KEY="${JUMPHOST_SSH_KEY:-}" # optional path to an SSH identity file
@@ -108,6 +110,65 @@ JUMPHOST_PORT_MAP="${JUMPHOST_PORT_MAP:-}"
 # PTP domain number the monitor ptp4l instances must match to parse the
 # SUT's downstream PTP traffic (HardwareConfig/PtpConfig ptp4lConf domainNumber).
 JUMPHOST_PTP_DOMAIN="${JUMPHOST_PTP_DOMAIN:-24}"
+
+# "bc-noise" mode stimulus: sinusoidal time-error tones injected into the
+# PTP input via the jumphost grandmaster's NOISE_GEN_NP management ID, to
+# measure the T-BC's noise transfer bandwidth (see
+# T-BC-KPI/noise-transfer-bandwidth). The grandmaster must be a
+# noise-capable linuxptp build and its matching pmc must be staged on the
+# jumphost (NOISE_PMC_BIN, see README): both come from the linuxptp
+# checkout that implements the generator.
+NOISE_SWEEP_DELAY="${NOISE_SWEEP_DELAY:-120}" # seconds after collection starts before the sweep begins
+NOISE_AMP_NS="${NOISE_AMP_NS:-100}" # peak amplitude of every tone, in ns
+NOISE_TONE_RECOVERY="${NOISE_TONE_RECOVERY:-50}" # servo settling time excluded from each tone's measurement window, in s
+NOISE_PMC_BIN="${NOISE_PMC_BIN:-/opt/linuxptp-test/pmc}" # noise-capable pmc staged on the jumphost
+NOISE_GM_UDS="${NOISE_GM_UDS:-/var/run/ptp4l}" # the grandmaster's writable UDS socket
+# The frequency grid: "hz:dwell" pairs (dwell = measurement time in s)
+# bracketing the 0.05-0.1 Hz target window with points on both sides, at
+# spacings fine enough that the interpolated -3 dB point resolves to
+# better than the window's own width (the test reports inconclusive
+# otherwise). Each tone also pays NOISE_TONE_RECOVERY before its
+# measurement window. The total sweep time (recovery + dwell per tone)
+# bounds the minimum DURATION for this mode.
+NOISE_TONES=(
+    "0.02:200"
+    "0.03:150"
+    "0.04:150"
+    "0.05:150"
+    "0.0625:150"
+    "0.08:150"
+    "0.1:150"
+    "0.125:150"
+    "0.16:150"
+    "0.2:125"
+    "0.3:125"
+)
+
+# "bc-tolerance" mode stimulus (see T-BC-KPI/noise-tolerance): the
+# G.8271.1 §7.3.1 regular-reference-point Class C network-limit steps
+# (the same table the noise-capable linuxptp's noise_tolerance.py uses):
+# "hz:dwell:amp" triples whose frequency-shaped peak amplitudes put a
+# compliant clock's filtered response just under the Table 7-1 limits.
+# Whole-cycle dwell times put the scheduled amplitude changes at nominal
+# zero crossings. This sweep takes ~3 h and bounds the minimum DURATION
+# for the mode.
+NOISE_TOLERANCE_STEPS=(
+    "0.0015:2000:284"
+    "0.002:1000:256"
+    "0.004:1000:198"
+    "0.008:1000:168"
+    "0.016:1000:154"
+    "0.032:1000:151"
+    "0.05:500:157"
+    "0.07:500:165"
+    "0.122:500:110"
+    "0.246:500:90"
+    "0.492:500:88"
+    "0.984:500:90"
+    "1.984:500:93"
+    "3.984:500:95"
+)
+NOISE_TOLERANCE_RECOVERY="${NOISE_TOLERANCE_RECOVERY:-0}" # no per-step recovery: amplitude changes land at zero crossings
 
 # The analysis code (postprocess/testdrive) requires Python >= 3.7 and the
 # numpy/scipy/matplotlib/pandas packages. Prefer the repo's virtualenv
@@ -133,7 +194,9 @@ Options:
     -n: nodeName that we need to run the tests on (Required for MNO use case)
     -m: test mode - "gm" (T-GM only), "bc" (boundary clock only),
         "gm-holdover" (T-GM holdover tests only),
-        "bc-holdover" (T-BC holdover tests only) (default: gm)
+        "bc-holdover" (T-BC holdover tests only),
+        "bc-noise" (T-BC noise transfer tests only),
+        "bc-tolerance" (T-BC noise tolerance test only) (default: gm)
 
 If kubeconfig is not supplied then data collection is skipped:
 a pre-existing dataset must be available in $DATADIR
@@ -148,21 +211,52 @@ holdover-clock-class and holdover-time-error need HOLDOVER_WINDOW set long
 enough to cover the SUT's configured holdover timeout - see HOLDOVER_WINDOW
 below.
 
-"gm" and "bc" modes can optionally, and "bc-holdover" mode always, capture an
+"bc-noise" mode injects sinusoidal time-error tones into the T-BC's PTP
+input (via the jumphost GM's NOISE_GEN_NP management ID) and runs only the
+noise transfer bandwidth test: it cannot be combined with the regular
+T-BC KPI tests, which assume an undisturbed input. It requires the
+noise-capable linuxptp build as the jumphost's GM plus its matching pmc
+staged on the jumphost (see README), and JUMPHOST_IP. The frequency grid
+and per-tone dwell are fixed by NOISE_TONES (see the source); DURATION
+must cover the sweep's total length (per-tone recovery plus dwell, see
+NOISE_TONE_RECOVERY) plus NOISE_SWEEP_DELAY and margin - the validation
+below reports the exact minimum.
+
+"bc-tolerance" mode similarly injects the G.8271.1 §7.3.1 network-limit
+step table (NOISE_TOLERANCE_STEPS - the same table the noise-capable
+linuxptp's noise_tolerance.py uses) and runs only the noise tolerance
+test (PERF-TBC002-R1/R2). Same jumphost prerequisites as "bc-noise".
+The steps total ~3 h and bound the minimum DURATION - the validation
+below reports the exact minimum.
+
+"gm" and "bc" modes can optionally, and "bc-holdover"/"bc-noise" modes
+always, capture an
 independent, external measurement of each downstream port's time error (and,
-in "bc-holdover", the clockClass each downstream Announce carries) via a
+in "bc-holdover"/"bc-noise", the clockClass each downstream Announce carries) via a
 jumphost wired to those ports (see
 README.md). This is configured entirely via environment variables, not
 flags, so it can be driven from a container:
     JUMPHOST_IP         jumphost address; unset (default) skips this capture
-                        in "gm"/"bc" mode, required in "bc-holdover" mode
+                        in "gm"/"bc" mode, required in
+                        "bc-holdover"/"bc-noise" modes
     JUMPHOST_SSH_USER   SSH user (default: root)
     JUMPHOST_SSH_KEY    path to an SSH identity file (default: none)
     JUMPHOST_PORT_MAP   sut-iface=jumphost-iface pairs, comma-separated
                         (default in "gm" mode: eno8803np1=eno2np1,enp108s0f1np1=eno2np3,enp110s0f2np2=eno2np2,eno8703np0=eno1np1 -
-                        default in "bc"/"bc-holdover" mode: same minus eno8703np0=eno1np1,
+                        default in "bc"/"bc-holdover"/"bc-noise" mode: same minus eno8703np0=eno1np1,
                         since eno1np1 must stay free for the jumphost's own ptp4l-gm.service there)
     JUMPHOST_PTP_DOMAIN PTP domainNumber to match the SUT's (default: 24)
+
+In "bc-noise" mode the stimulus is configured by:
+    NOISE_SWEEP_DELAY    seconds after collection starts before the sweep
+                         begins, letting the monitors settle (default: 120)
+    NOISE_AMP_NS         peak amplitude of every tone, in ns (default: 100)
+    NOISE_TONE_RECOVERY  servo settling time excluded from each tone's
+                         measurement window, in s (default: 50)
+    NOISE_PMC_BIN        noise-capable pmc staged on the jumphost
+                         (default: /opt/linuxptp-test/pmc)
+    NOISE_GM_UDS         the grandmaster's writable UDS socket
+                         (default: /var/run/ptp4l)
 
 In "bc" mode, downstream-master-port-filtered-time-error needs to know the
 T-BC's declared G.8273.2 compliance class (the Table 7-2 max|TEL| limit it
@@ -181,6 +275,8 @@ Example usage:
     JUMPHOST_IP=<ip> $(basename "$0") -m gm ~/kubeconfig  # T-GM tests, with downstream capture
     JUMPHOST_IP=<ip> $(basename "$0") -m bc ~/kubeconfig  # Boundary clock tests, with downstream capture
     JUMPHOST_IP=<ip> $(basename "$0") -m bc-holdover ~/kubeconfig  # T-BC holdover tests
+    JUMPHOST_IP=<ip> $(basename "$0") -d 2500s -m bc-noise ~/kubeconfig  # T-BC noise transfer bandwidth
+    JUMPHOST_IP=<ip> $(basename "$0") -d 11200s -m bc-tolerance ~/kubeconfig  # T-BC noise tolerance
 EOF
 }
 
@@ -198,8 +294,8 @@ done
 
 # Validate test mode
 case "$TEST_MODE" in
-    "gm"|"bc"|"gm-holdover"|"bc-holdover") ;;
-    *) echo "Error: Invalid test mode '$TEST_MODE'. Must be 'gm', 'bc', 'gm-holdover', or 'bc-holdover'." >&2 && usage >&2 && exit 1 ;;
+    "gm"|"bc"|"gm-holdover"|"bc-holdover"|"bc-noise"|"bc-tolerance") ;;
+    *) echo "Error: Invalid test mode '$TEST_MODE'. Must be 'gm', 'bc', 'gm-holdover', 'bc-holdover', 'bc-noise', or 'bc-tolerance'." >&2 && usage >&2 && exit 1 ;;
 esac
 shift $((OPTIND - 1))
 
@@ -214,12 +310,12 @@ if [ -z "$JUMPHOST_PORT_MAP" ]; then
 fi
 
 # The Go collector only knows "gm"/"bc" clock types; "gm-holdover" collects
-# exactly as "gm" does and "bc-holdover" exactly as "bc" does, they just also
-# inject a fault part way through.
+# exactly as "gm" does and "bc-holdover"/"bc-noise"/"bc-tolerance" exactly
+# as "bc" does, they just also inject a disturbance part way through.
 COLLECT_CLOCK_TYPE="$TEST_MODE"
 if [ "$TEST_MODE" = "gm-holdover" ]; then
     COLLECT_CLOCK_TYPE="gm"
-elif [ "$TEST_MODE" = "bc-holdover" ]; then
+elif [ "$TEST_MODE" = "bc-holdover" ] || [ "$TEST_MODE" = "bc-noise" ] || [ "$TEST_MODE" = "bc-tolerance" ]; then
     COLLECT_CLOCK_TYPE="bc"
 fi
 
@@ -238,8 +334,39 @@ if [ "$TEST_MODE" = "gm-holdover" ] || [ "$TEST_MODE" = "bc-holdover" ]; then
     fi
 fi
 
-if [ "$TEST_MODE" = "bc-holdover" ] && [ -z "$JUMPHOST_IP" ]; then
-    echo "Error: bc-holdover mode requires JUMPHOST_IP (its tests have no other data source)" >&2
+if [ "$TEST_MODE" = "bc-noise" ]; then
+    # The sweep's own length bounds the minimum collection time.
+    NOISE_SWEEP_TOTAL=0
+    for _tone in "${NOISE_TONES[@]}"; do
+        NOISE_SWEEP_TOTAL=$(( NOISE_SWEEP_TOTAL + NOISE_TONE_RECOVERY + ${_tone#*:} ))
+    done
+    NOISE_MIN_DURATION=$(( NOISE_SWEEP_DELAY + NOISE_SWEEP_TOTAL + 60 ))
+    if [ -n "$DURATION_SECONDS" ] && [ "$DURATION_SECONDS" -lt "$NOISE_MIN_DURATION" ]; then
+        echo "Error: DURATION ($DURATION) is too short for bc-noise mode:" >&2
+        echo "  needs at least ${NOISE_MIN_DURATION}s (NOISE_SWEEP_DELAY=${NOISE_SWEEP_DELAY}s + ${#NOISE_TONES[@]} tones' recovery+dwell totaling ${NOISE_SWEEP_TOTAL}s + 60s margin)" >&2
+        exit 1
+    fi
+    unset _tone
+fi
+
+if [ "$TEST_MODE" = "bc-tolerance" ]; then
+    # The tolerance sweep's own length bounds the minimum collection time.
+    NOISE_SWEEP_TOTAL=0
+    for _step in "${NOISE_TOLERANCE_STEPS[@]}"; do
+        _rest="${_step#*:}"
+        NOISE_SWEEP_TOTAL=$(( NOISE_SWEEP_TOTAL + NOISE_TOLERANCE_RECOVERY + ${_rest%%:*} ))
+    done
+    NOISE_MIN_DURATION=$(( NOISE_SWEEP_DELAY + NOISE_SWEEP_TOTAL + 60 ))
+    if [ -n "$DURATION_SECONDS" ] && [ "$DURATION_SECONDS" -lt "$NOISE_MIN_DURATION" ]; then
+        echo "Error: DURATION ($DURATION) is too short for bc-tolerance mode:" >&2
+        echo "  needs at least ${NOISE_MIN_DURATION}s (NOISE_SWEEP_DELAY=${NOISE_SWEEP_DELAY}s + ${#NOISE_TOLERANCE_STEPS[@]} steps totaling ${NOISE_SWEEP_TOTAL}s + 60s margin)" >&2
+        exit 1
+    fi
+    unset _step _rest
+fi
+
+if { [ "$TEST_MODE" = "bc-holdover" ] || [ "$TEST_MODE" = "bc-noise" ] || [ "$TEST_MODE" = "bc-tolerance" ]; } && [ -z "$JUMPHOST_IP" ]; then
+    echo "Error: $TEST_MODE mode requires JUMPHOST_IP (its tests have no other data source)" >&2
     exit 1
 fi
 
@@ -279,10 +406,12 @@ case "$TEST_MODE" in
     "bc") echo "  Running boundary clock tests only (G.8273.2)" ;;
     "gm-holdover") echo "  Running T-GM holdover tests only" ;;
     "bc-holdover") echo "  Running T-BC holdover tests only" ;;
+    "bc-noise") echo "  Running T-BC noise transfer test only" ;;
+    "bc-tolerance") echo "  Running T-BC noise tolerance test only" ;;
 esac
 
-if [ -n "$JUMPHOST_IP" ] && [ "$TEST_MODE" != "gm" ] && [ "$TEST_MODE" != "gm-holdover" ] && [ "$TEST_MODE" != "bc" ] && [ "$TEST_MODE" != "bc-holdover" ]; then
-    echo "Note: JUMPHOST_IP is set but has no effect outside -m gm/gm-holdover/bc/bc-holdover; ignoring it" >&2
+if [ -n "$JUMPHOST_IP" ] && [ "$TEST_MODE" != "gm" ] && [ "$TEST_MODE" != "gm-holdover" ] && [ "$TEST_MODE" != "bc" ] && [ "$TEST_MODE" != "bc-holdover" ] && [ "$TEST_MODE" != "bc-noise" ] && [ "$TEST_MODE" != "bc-tolerance" ]; then
+    echo "Note: JUMPHOST_IP is set but has no effect outside -m gm/gm-holdover/bc/bc-holdover/bc-noise/bc-tolerance; ignoring it" >&2
     JUMPHOST_IP=""
 elif [ -n "$JUMPHOST_IP" ]; then
     echo "  Downstream capture via jumphost $JUMPHOST_IP enabled"
@@ -365,6 +494,8 @@ case "$TEST_MODE" in
     "bc") MODE_SUFFIX="_TBC_TSC" ;;
     "gm-holdover") MODE_SUFFIX="_TGM_Holdover" ;;
     "bc-holdover") MODE_SUFFIX="_TBC_Holdover" ;;
+    "bc-noise") MODE_SUFFIX="_TBC_Noise" ;;
+    "bc-tolerance") MODE_SUFFIX="_TBC_Noise" ;;
 esac
 
 FINALREPORTPATH=${OUTPUTDIR}"/test_report"${MODE_SUFFIX}"_"${CLUSTER_UNDER_TEST}"_"$(date -u +'%Y%m%dT%H%M%SZ')"_"$(echo "$SYNCTESTCOMMIT" | head -c 8)".pdf"
@@ -581,6 +712,19 @@ verify_jumphost(){
             exit 1
         fi
     done
+    if [ "$TEST_MODE" = "bc-noise" ] || [ "$TEST_MODE" = "bc-tolerance" ]; then
+        # The stimulus needs the noise-capable linuxptp tools on the
+        # jumphost (see README): fail here, before collection starts,
+        # rather than part way through the run.
+        if ! jumphost_ssh "test -x '$NOISE_PMC_BIN'" >/dev/null 2>&1; then
+            echo "Error: $NOISE_PMC_BIN not found on jumphost - stage the noise-capable pmc there (see README)" >&2
+            exit 1
+        fi
+        if ! jumphost_ssh "'$NOISE_PMC_BIN' -u -b 0 -d '$JUMPHOST_PTP_DOMAIN' -s '$NOISE_GM_UDS' 'GET NOISE_GEN_NP' 2>/dev/null | grep -q 'RESPONSE MANAGEMENT NOISE_GEN_NP'"; then
+            echo "Error: the jumphost GM does not answer GET NOISE_GEN_NP on $NOISE_GM_UDS - arm the noise-capable GM (see README)" >&2
+            exit 1
+        fi
+    fi
 }
 
 # "bc-holdover" mode's fault injection: a T-BC's reference is the jumphost's
@@ -610,6 +754,93 @@ inject_jumphost_ptp_fault(){
     jumphost_ssh "systemctl start ptp4l-gm.service" \
         || echo "Warning: failed to restart ptp4l-gm.service on jumphost" >&2
     echo "Jumphost GM restarted"
+    return 0
+}
+
+# "bc-noise" mode stimulus: drives the noise-transfer bandwidth sweep on
+# the jumphost's grandmaster (see T-BC-KPI/noise-transfer-bandwidth). The
+# grandmaster must be a noise-capable linuxptp build and its matching pmc
+# staged on the jumphost (NOISE_PMC_BIN; verify_jumphost checks both). The
+# script below runs on the jumphost: it verifies every SET against the
+# GM's response, requires the T-BC to be locked before starting, and
+# always disables injection on exit (trap), so an interrupted sweep can
+# never leave noise running. Its stdout is the sweep event log (JSON
+# lines) that the test consumes as the authoritative per-tone schedule;
+# stderr diagnostics land in the same file and are skipped at parse time.
+# Like the fault-injection subshells, this runs backgrounded with errexit
+# disabled: a stimulus failure must not abort the collection - the
+# analysis stage reports the incomplete sweep instead.
+run_noise_transfer_sweep(){
+    set +e
+    local primary_jh_iface="${JUMPHOST_PORT_MAP_ARR[$JUMPHOST_PRIMARY_SUT_IFACE]}"
+    local noise_sweep_log="$DATADIR/noise-sweep.log"
+    local tones=("${NOISE_TONES[@]}")
+    local recovery="$NOISE_TONE_RECOVERY"
+    if [ "$TEST_MODE" = "bc-tolerance" ]; then
+        tones=("${NOISE_TOLERANCE_STEPS[@]}")
+        recovery="$NOISE_TOLERANCE_RECOVERY"
+    fi
+
+    jumphost_ssh "cat > /tmp/vse-sync-noise-sweep.sh" <<-'EOF'
+		#!/bin/bash
+		# Drives the noise-transfer bandwidth sweep against the jumphost GM.
+		# Usage: vse-sync-noise-sweep.sh <pmc> <iface> <uds> <domain> <amp-ns> <recovery-s> <hz:dwell>...
+		set -u
+		PMC="$1"; IFACE="$2"; UDS="$3"; DOMAIN="$4"; AMP="$5"; RECOVERY="$6"; shift 6
+
+		emit() { printf '{"event": "%s", "epoch": %s}\n' "$1" "$(date +%s.%N)"; }
+		emit_tone() { printf '{"event": "tone", "epoch": %s, "hz": %s, "amp_ns": %s, "recovery_s": %s, "dwell_s": %s}\n' "$(date +%s.%N)" "$1" "$3" "$RECOVERY" "$2"; }
+		fail() { printf '{"event": "sweep_error", "epoch": %s, "reason": "%s"}\n' "$(date +%s.%N)" "$1"; exit 1; }
+
+		# Always leave the GM's clock clean, however the sweep ends.
+		injection_off() {
+		    "$PMC" -u -b 0 -d "$DOMAIN" -s "$UDS" 'SET NOISE_GEN_NP mode 0 amplitude_ns 0 frequency_hz 0' >/dev/null 2>&1
+		}
+		trap injection_off EXIT
+
+		# The GM must implement the noise generator (stock ptp4l does not).
+		"$PMC" -u -b 0 -d "$DOMAIN" -s "$UDS" 'GET NOISE_GEN_NP' 2>/dev/null \
+		    | grep -q 'RESPONSE MANAGEMENT NOISE_GEN_NP' \
+		    || fail 'GM does not support NOISE_GEN_NP (arm the noise-capable GM - see README)'
+
+		# The test requires the T-BC to be locked before stimulus onset.
+		timeout 4 tcpdump -i "$IFACE" -nn -tt -vv -c 1 'ether proto 0x88f7 and (ether[14] & 0x0f) = 0x0b' 2>/dev/null \
+		    | grep -q 'gm clock class : 6' \
+		    || fail 'T-BC not locked before sweep'
+
+		emit sweep_start
+		for tone in "$@"; do
+		    hz="${tone%%:*}"
+		    rest="${tone#*:}"
+		    dwell="${rest%%:*}"
+		    amp="${rest#*:}"
+		    # Tone specs are "hz:dwell" (amplitude from $AMP) or
+		    # "hz:dwell:amp" (per-tone amplitude, e.g. the G.8271.1-shaped
+		    # tolerance steps).
+		    if [ "$amp" = "$rest" ] || [ -z "$amp" ]; then
+		        amp="$AMP"
+		    fi
+		    reply=$("$PMC" -u -b 0 -d "$DOMAIN" -s "$UDS" "SET NOISE_GEN_NP mode 1 amplitude_ns $amp frequency_hz $hz" 2>/dev/null)
+		    grep -q 'RESPONSE MANAGEMENT NOISE_GEN_NP' <<< "$reply" \
+		        || fail "GM rejected tone $hz"
+		    emit_tone "$hz" "$dwell" "$amp"
+		    sleep "$((RECOVERY + dwell))"
+		done
+		injection_off
+		printf '{"event": "sweep_end", "epoch": %s, "complete": true}\n' "$(date +%s.%N)"
+		EOF
+
+    echo "Noise transfer sweep: ${#tones[@]} tones at ${NOISE_AMP_NS} ns peak, starting in ${NOISE_SWEEP_DELAY}s"
+    sleep "$NOISE_SWEEP_DELAY"
+    # The `timeout` bound runs on the jumphost (inside the ssh command):
+    # locally it would have to exec `jumphost_ssh`, which is a shell
+    # function and not an executable. On SIGTERM the script's EXIT trap
+    # disables injection, so even an interrupted sweep leaves the GM clean.
+    jumphost_ssh "timeout $((DURATION_SECONDS - NOISE_SWEEP_DELAY))s bash /tmp/vse-sync-noise-sweep.sh" \
+        "$NOISE_PMC_BIN" "$primary_jh_iface" "$NOISE_GM_UDS" "$JUMPHOST_PTP_DOMAIN" \
+        "$NOISE_AMP_NS" "$recovery" "${tones[@]}" \
+        < /dev/null > "$noise_sweep_log" 2>&1
+    echo "Noise transfer sweep finished"
     return 0
 }
 
@@ -750,8 +981,9 @@ capture_downstream_time_error(){
         # with -vv to decode the Announce body's grandmaster
         # clockClass/clockAccuracy/offsetScaledLogVariance; the rate
         # parser only anchors each line's leading timestamp, so the extra
-        # decode is harmless in "gm" mode.
-        if [ "$TEST_MODE" = "gm" ] || [ "$TEST_MODE" = "bc-holdover" ]; then
+        # decode is harmless in "gm" mode. "bc-noise" mode uses the same
+        # dump for its locked-state checks around the sweep.
+        if [ "$TEST_MODE" = "gm" ] || [ "$TEST_MODE" = "bc-holdover" ] || [ "$TEST_MODE" = "bc-noise" ] || [ "$TEST_MODE" = "bc-tolerance" ]; then
             local announce_logfile="$DATADIR/jumphost-announce-${sut_iface}.log"
             echo "Starting Announce capture for $sut_iface on jumphost interface $jumphost_iface"
             jumphost_ssh "timeout ${DURATION_SECONDS}s tcpdump -i '$jumphost_iface' -nn -tt -vv 'ether proto 0x88f7 and (ether[14] & 0x0f) = 0x0b'" \
@@ -824,6 +1056,7 @@ collect_data(){
     local faultPid=""
     local eventLogPid=""
     local downstreamPid=""
+    local noisePid=""
     if [ "$TEST_MODE" = "gm-holdover" ]; then
         inject_gnss_fault &
         faultPid=$!
@@ -832,6 +1065,18 @@ collect_data(){
     elif [ "$TEST_MODE" = "bc-holdover" ]; then
         inject_jumphost_ptp_fault &
         faultPid=$!
+        capture_cloud_event_proxy_log &
+        eventLogPid=$!
+    fi
+    if [ "$TEST_MODE" = "bc-noise" ] || [ "$TEST_MODE" = "bc-tolerance" ]; then
+        run_noise_transfer_sweep &
+        noisePid=$!
+    fi
+    if [ "$TEST_MODE" = "bc-tolerance" ]; then
+        # The tolerance test checks that no CloudEvent was published during
+        # the sweep (cloud-event-proxy publishes only on state changes, so
+        # any event is an alarm/state change) - capture its log the same
+        # way the holdover modes do for state-change-event-latency.
         capture_cloud_event_proxy_log &
         eventLogPid=$!
     fi
@@ -852,6 +1097,9 @@ collect_data(){
     fi
     if [ -n "$eventLogPid" ]; then
         wait "$eventLogPid"
+    fi
+    if [ -n "$noisePid" ]; then
+        wait "$noisePid"
     fi
     if [ -n "$downstreamPid" ]; then
         wait "$downstreamPid"
@@ -940,8 +1188,10 @@ analyse_data() {
 
     # cloud-event-proxy's log is only captured in "gm-holdover"/"bc-holdover"
     # modes (see capture_cloud_event_proxy_log), since those are the only
-    # modes with state changes to produce events worth measuring.
-    if [ "$TEST_MODE" = "gm-holdover" ] || [ "$TEST_MODE" = "bc-holdover" ]; then
+    # modes with state changes to produce events worth measuring - plus
+    # "bc-tolerance", whose test checks that NO event was published
+    # during the sweep (any event is an alarm/state change).
+    if [ "$TEST_MODE" = "gm-holdover" ] || [ "$TEST_MODE" = "bc-holdover" ] || [ "$TEST_MODE" = "bc-tolerance" ]; then
         PYTHONPATH=$PPPATH $PYTHON3 -m vse_sync_pp.cloudeventlog "$CLOUD_EVENT_PROXY_LOGFILE" > $CLOUD_EVENT_DEMUXED_PATH
     fi
 
@@ -1048,6 +1298,67 @@ EOF
 EOF
     fi
 
+    # Add the noise transfer tests if mode is "bc-noise". Like the
+    # holdover modes, these cannot be combined with the regular "bc"
+    # T-BC KPI tests above: the deliberate input disturbance breaks their
+    # locked-window assumptions. Everything they need comes from the
+    # jumphost-side captures: the Announce dump (locked-state checks
+    # around the sweep), the free-running monitor log (the T-BC's measured
+    # response), the wall-clock-to-monotonic offset (the sweep events are
+    # wall-clock while the monitor logs CLOCK_MONOTONIC), and the sweep
+    # script's own event log (the authoritative per-tone schedule).
+    #
+    # One PERF-TBC003 test pair per downstream port, following the bc
+    # mode's downstream-master-port-* per-port pattern: each port's
+    # monitor measures that port's output, and the SUT has two different
+    # servo paths downstream (the primary port's PHC is disciplined
+    # directly by ptp4l's PI servo, the other two via DPLL -> ts2phc),
+    # so each port can yield a different transfer characteristic.
+    # R1 locates the -3 dB bandwidth; R2 checks the fitted DC (passband)
+    # gain against its target. The trailing {"name": ...} dict is not a
+    # testimpl argument: the runner folds it into the test case's URI so
+    # the report distinguishes the ports (same pattern as the T-GM-KPI
+    # per-port tests).
+    if [ "$TEST_MODE" = "bc-noise" ]; then
+        for sut_iface in "${!JUMPHOST_PORT_MAP_ARR[@]}"; do
+            cat <<EOF >> $ARTEFACTDIR/testdrive_config.json
+["sync/T-BC-KPI/noise-transfer-bandwidth/testimpl.py", "$DATADIR/jumphost-announce-${sut_iface}.log", "$DATADIR/jumphost-ptp4l-${sut_iface}.log", "$JUMPHOST_CLOCK_OFFSET_FILE", "$DATADIR/noise-sweep.log", {"name": "$sut_iface"}]
+["sync/T-BC-KPI/noise-transfer-passband-gain/testimpl.py", "$DATADIR/jumphost-announce-${sut_iface}.log", "$DATADIR/jumphost-ptp4l-${sut_iface}.log", "$JUMPHOST_CLOCK_OFFSET_FILE", "$DATADIR/noise-sweep.log", {"name": "$sut_iface"}]
+EOF
+        done
+    fi
+
+    # Add the noise tolerance tests if mode is "bc-tolerance". Like the
+    # other noise modes, the deliberate input disturbance breaks the
+    # regular T-BC KPI tests' locked-window assumptions. Unlike them, the
+    # stimulus is the G.8271.1 §7.3.1 network-limit step table
+    # (NOISE_TOLERANCE_STEPS). Two tests share it: noise-tolerance
+    # (PERF-TBC002-R1) and noise-tolerance-no-alarms (PERF-TBC002-R2) -
+    # G.8273.2 clause 7.2.2 sets the class C PTP-input tolerance by
+    # reference to that same G.8271.1 clause 7.3 network limit, so both
+    # verdicts come from the one collection run. One test instance per
+    # downstream port, following the bc mode's downstream-master-port-*
+    # per-port pattern: each port's test independently verifies that
+    # port's clock-class relay and output time error, and evidences the
+    # applied stimulus against that port's measurement (the SUT has
+    # different servo paths downstream, so each can behave differently).
+    # The node-level criteria (servo state, BMCA reference selection,
+    # cloud events) come from the same SUT daemon log and
+    # cloud-event-proxy log in every per-port test. The jumphost's
+    # wall-clock-to-monotonic offset file puts the downstream capture on
+    # the sweep's timeline (each stimulus step is shaded in the charts).
+    # The trailing {"name": ...} dict is not a testimpl argument: the
+    # runner folds it into the test case's URI so the report distinguishes
+    # the ports.
+    if [ "$TEST_MODE" = "bc-tolerance" ]; then
+        for sut_iface in "${!JUMPHOST_PORT_MAP_ARR[@]}"; do
+            cat <<EOF >> $ARTEFACTDIR/testdrive_config.json
+["sync/T-BC-KPI/noise-tolerance/testimpl.py", "$PTP_DAEMON_LOGFILE", "$DATADIR/jumphost-ptp4l-${sut_iface}.log", "$DATADIR/jumphost-announce-${sut_iface}.log", "$CLOUD_EVENT_DEMUXED_PATH", "$DATADIR/noise-sweep.log", "$JUMPHOST_CLOCK_OFFSET_FILE", {"name": "$sut_iface"}]
+["sync/T-BC-KPI/noise-tolerance-no-alarms/testimpl.py", "$PTP_DAEMON_LOGFILE", "$DATADIR/jumphost-ptp4l-${sut_iface}.log", "$DATADIR/jumphost-announce-${sut_iface}.log", "$CLOUD_EVENT_DEMUXED_PATH", "$DATADIR/noise-sweep.log", "$JUMPHOST_CLOCK_OFFSET_FILE", {"name": "$sut_iface"}]
+EOF
+        done
+    fi
+
     # Add G.8273.2 tests if mode is "bc"
     if [ "$TEST_MODE" = "bc" ]; then
         # DPLL-to-PHC tests need the interfaces ts2phc actually reports time
@@ -1150,6 +1461,8 @@ create_junit() {
         "bc") test_suite_name="T-BC/T-TSC Tests" ;;
         "gm-holdover") test_suite_name="T-GM Holdover Tests" ;;
         "bc-holdover") test_suite_name="T-BC Holdover Tests" ;;
+        "bc-noise") test_suite_name="T-BC Noise Tests" ;;
+        "bc-tolerance") test_suite_name="T-BC Noise Tests" ;;
     esac
 
     cat $TESTJSON | \
@@ -1185,6 +1498,8 @@ create_pdf() {
         "bc") subtitle="T-BC/T-TSC" ;;
         "gm-holdover") subtitle="T-GM Holdover" ;;
         "bc-holdover") subtitle="T-BC Holdover" ;;
+        "bc-noise") subtitle="T-BC Noise Transfer" ;;
+        "bc-tolerance") subtitle="T-BC Noise Tolerance" ;;
     esac
 
     local config=$ARTEFACTDIR/reportgen_config.json
@@ -1214,6 +1529,10 @@ create_pdf() {
             "baseurl": "${BASEURL_TEST_IDS}"
         },
         "T-BC Holdover Tests": {
+            "repository": "vse-sync-test.git",
+            "baseurl": "${BASEURL_TEST_IDS}"
+        },
+        "T-BC Noise Tests": {
             "repository": "vse-sync-test.git",
             "baseurl": "${BASEURL_TEST_IDS}"
         },

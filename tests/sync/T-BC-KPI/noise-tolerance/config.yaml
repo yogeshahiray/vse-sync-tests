@@ -1,4 +1,11 @@
-display_name: "PERF-TBC002-R1/R2: Class C Noise Tolerance / No Alarms"
+display_name: "PERF-TBC002-R1: Class C Noise Tolerance"
 parameters:
   transient-period/s: 300
   min-test-duration/s: 1000
+  # When the harness applied the stimulus (bc-tolerance mode), each step's
+  # complementary upstream/downstream fitted amplitudes must jointly reach
+  # this fraction of the configured amplitude - the evidence that the
+  # applied noise actually matched the G.8271.1 mask (their magnitudes sum
+  # to at least the stimulus by the triangle inequality, so a floor of 0.5
+  # leaves generous room for fit error at the extreme steps).
+  stimulus-evidence-floor: 0.5

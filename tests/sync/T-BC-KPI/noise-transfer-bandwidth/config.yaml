@@ -1,0 +1,16 @@
+---
+display_name: "PERF-TBC003-R1: Noise Transfer Bandwidth (externally measured)"
+parameters:
+  # Target -3 dB bandwidth window for the T-BC's noise transfer
+  # characteristic: the frequency at which the fitted gain falls 3 dB
+  # below its DC value must lie between these bounds.
+  min-bandwidth-hz: 0.05
+  max-bandwidth-hz: 0.1
+  # A fit needs measured points on both sides of the -3 dB crossing;
+  # fewer valid tones than this cannot bracket the window, and the
+  # result is inconclusive.
+  min-tones: 6
+  # U is twice the standard deviation of the fitted bandwidth over
+  # seeded bootstrap resamples of the per-tone gains.
+  bootstrap-samples: 200
+  bootstrap-seed: 20261229

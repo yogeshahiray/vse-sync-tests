@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+
+### SPDX-License-Identifier: GPL-2.0-only
+
+"""Plot data for test:
+
+sync/T-BC-KPI/noise-tolerance
+"""
+
+import os
+import re
+import sys
+from argparse import ArgumentParser
+from os.path import join as joinpath, dirname
+
+from vse_sync_pp.common import print_loj
+from vse_sync_pp.analyzers.analyzer import Config
+from vse_sync_pp.analyzers.noise_tolerance import NoiseToleranceAnalyzer
+from vse_sync_pp.plot import (
+    plot_noise_tolerance_output,
+    plot_noise_tolerance_evidence,
+)
+
+from noise_transfer_inputs import load_tolerance_inputs
+
+CONFIG_PATH = joinpath(dirname(__file__), 'config.yaml')
+
+
+def main():
+    """Plot test data and print files output as JSON to stdout.
+
+    To generate an image file, supply the output image prefix (path and stem)
+    followed by exactly the same command line args as supplied to the reference
+    implementation.
+    """
+    aparser = ArgumentParser(description=main.__doc__)
+    aparser.add_argument('prefix', help="output image prefix")
+    aparser.add_argument('daemon_log', help="the SUT's own linuxptp daemon log")
+    aparser.add_argument(
+        'downstream_input', nargs='?', default=None,
+        help="optional externally captured downstream port log",
+    )
+    aparser.add_argument(
+        'announce_input', nargs='?', default=None,
+        help="optional jumphost-captured Announce tcpdump capture file",
+    )
+    aparser.add_argument(
+        'cloud_input', nargs='?', default=None,
+        help="optional demuxed cloud-event-proxy log",
+    )
+    aparser.add_argument(
+        'sweep_input', nargs='?', default=None,
+        help="optional noise sweep event log (JSON lines)",
+    )
+    aparser.add_argument(
+        'offset_input', nargs='?', default=None,
+        help="optional jumphost wall-clock-to-monotonic offset JSON file",
+    )
+    args = aparser.parse_args()
+
+    (upstream_rows, master_events, downstream_rows, announce_rows,
+     cloud_event_rows, sweep_events) = load_tolerance_inputs(
+        args.daemon_log, args.downstream_input, args.announce_input,
+        args.cloud_input, args.sweep_input, args.offset_input)
+
+    analyzer = NoiseToleranceAnalyzer(Config.from_yaml(CONFIG_PATH))
+    analyzer.collect(upstream_rows, master_events, downstream_rows=downstream_rows,
+                     announce_rows=announce_rows, cloud_event_rows=cloud_event_rows,
+                     sweep_events=sweep_events)
+    # Touch the verdict first: the stimulus fits are computed on demand.
+    analyzer.result
+    analysis = analyzer.analysis or {}
+    steps = (analysis.get('stimulus') or {}).get('steps') or []
+
+    tones = sorted(
+        (event for event in sweep_events if event.get('event') == 'tone'),
+        key=lambda event: float(event['epoch']))
+    sweep_start = float(tones[0]['epoch']) if tones else None
+
+    # Merge the sweep's per-step schedule (wall-clock start epochs) with
+    # the fitted amplitudes into one sweep-relative record list.
+    merged = [
+        {
+            'start/s': float(tone['epoch']) - sweep_start,
+            'dwell/s': step['dwell/s'],
+            'hz': step['hz'],
+            'configured-peak/ns': step['configured-peak/ns'],
+            'upstream-amplitude/ns': step.get('upstream-amplitude/ns'),
+            'downstream-amplitude/ns': step.get('downstream-amplitude/ns'),
+        }
+        for tone, step in zip(tones, steps)
+    ]
+
+    items = []
+    # Per-port charts: the runner gives every per-port test case the same
+    # prefix, so the port (from the monitor log's filename) keeps each
+    # port's charts from overwriting the others'.
+    iface = re.sub(r'\.log$', '', re.sub(r'^jumphost-ptp4l-', '',
+                                         os.path.basename(args.downstream_input or '')))
+    suffix = f'-{iface}' if iface else ''
+    if downstream_rows:
+        output = f'{args.prefix}{suffix}-output.png'
+        if args.offset_input and sweep_start is not None:
+            # The offset file puts the monitor's CLOCK_MONOTONIC series on
+            # the sweep's wall-clock timeline: shade and label every step.
+            times = [float(row.timestamp) - sweep_start for row in downstream_rows]
+            offsets = [float(row.terror) for row in downstream_rows]
+            plot_noise_tolerance_output(
+                output, times, offsets, merged,
+                title="Measured output time error through the tolerance sweep",
+            )
+        else:
+            t0 = float(downstream_rows[0].timestamp)
+            times = [float(row.timestamp) - t0 for row in downstream_rows]
+            offsets = [float(row.terror) for row in downstream_rows]
+            plot_noise_tolerance_output(
+                output, times, offsets, [],
+                title="Measured output time error (unaligned timebase: "
+                      "no epoch offset supplied)",
+            )
+        items.append({'path': output, 'title': "Measured output time error"})
+
+    if merged:
+        output = f'{args.prefix}{suffix}-stimulus.png'
+        plot_noise_tolerance_evidence(
+            output, merged,
+            title="Applied stimulus vs measured amplitudes per step",
+        )
+        items.append({'path': output, 'title': "Stimulus evidence per step"})
+
+    # Python exits with error code 1 on EPIPE
+    if not print_loj(items):
+        sys.exit(1)
+
+
+if __name__ == '__main__':
+    main()

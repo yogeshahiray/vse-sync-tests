@@ -1,0 +1,113 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= T-BC KPI: No alarms or holdover under tolerance
+
+This test verifies a project-defined Key Performance Indicator (KPI) for
+the T-BC/T-TSC (PERF-TBC002-R2): that it raises no alarms, switches no
+reference, and enters no holdover while the maximum tolerable noise
+levels of G.8273.2 clause 7.2 are applied at its PTP input.
+
+G.8273.2 clause 7.2 defines noise tolerance as the input noise a
+T-BC/T-TSC must accommodate while not causing alarms, not switching
+reference, and not going into holdover - and clause 7.2.2 (clock classes
+C and D) sets the PTP-input level by reference: "dTE according to
+[ITU-T G.8271.1] network limit, clause 7.3 at the PTP input". The
+stimulus is therefore the same G.8271.1 §7.3.1 network-limit step table
+PERF-TBC002-R1 applies, and this test shares R1's entire stimulus and
+measurement pipeline (same `bc-tolerance` collection run, same test
+implementation via a symbolic link, same analyzer): one collection
+produces both R1's and this test's verdicts, distinguished only by their
+acceptance criteria framing and their place in the report.
+
+IMPORTANT: It is critical to note that the results of this test are only
+valid when both the test environment and the System Under Test (SUT)
+have been independently validated. While requirements on their
+acceptability are not defined here, it is noted that they include
+timestamping accuracy.
+
+IMPORTANT: The full clause 7.2 requirement applies PTP dTE and physical
+layer frequency wander *simultaneously* (wander per G.8262.1 clause 9 at
+the enhanced synchronous equipment clock input). This harness has no
+SyncE/ESMC wander generator, so only the PTP-input component is applied
+- see Out of scope.
+
+== Goal
+
+Verify that, while the PTP input is subjected to dynamic time error at
+the G.8271.1 clause 7.3 network limit (the level G.8273.2 clause 7.2.2
+requires a class C T-BC/T-TSC to tolerate) for the whole observation
+period, the T-BC/T-TSC raises no alarm, switches no reference, and does
+not enter holdover.
+
+== Scope
+
+* Verify the SUT's upstream-facing port stays in a locked servo state
+  for the whole observation period (after an initial transient window) -
+  `openshift_ptp_clock_state`, proxied from the SUT's own daemon log
+* Verify no state change is announced: every downstream Announce the
+  T-BC relays during the sweep carries the upstream GM's clockClass
+  (6) - a class change is a holdover entry
+* Verify no alarm is raised: cloud-event-proxy publishes only on state
+  changes, so any CloudEvent during the sweep is an alarm/state change -
+  the PTP alarm events, proxied from the cloud-event-proxy log
+* Verify the SUT's BMCA does not reselect a different upstream master
+  clock during the observation period - `openshift_ptp_interface_role` /
+  reference selection, proxied from BMCA master-selection events
+* Verify the applied stimulus is evidenced by measurement (as in R1):
+  each step's complementary upstream/downstream fitted amplitudes must
+  jointly reach a floor fraction of the configured amplitude
+* Record the SUT's own upstream time-error statistics and each
+  downstream port's externally captured output time error across the
+  run - not a pass/fail criterion (G.8273.2 clause 7.2 sets no output
+  limit under tolerance conditions)
+
+== Out of scope
+
+* The simultaneous physical layer frequency input wander of G.8273.2
+  clause 7.2.2 (G.8262.1 clause 9 at the enhanced synchronous equipment
+  clock input): this harness has no SyncE/ESMC wander generator
+* Direct consumption of `openshift_ptp_clock_state`,
+  `openshift_ptp_clock_class`, or `openshift_ptp_interface_role`
+  Prometheus metrics as a live feed - this test instead uses the SUT's
+  own daemon log (already collected for every run), the externally
+  captured downstream Announce clockClass and the cloud-event-proxy log
+  as equivalent, data-grounded proxies
+* The power-law noise model of G.8273.2 Appendix IX: the tone-based
+  network-limit step table is the equivalent method the reference
+  implementation uses, sitting at the mask levels with per-step
+  verification by measurement
+* Validation of the test environment or the SUT, and provision of the
+  SUT or the external measurement device(s)
+
+== Acceptance criteria
+
+1. The SUT's upstream-facing port's servo state stays in the locked set
+   for the whole observation period (after an initial transient window)
+2. The T-BC is locked before the sweep starts, and every downstream
+   Announce during the sweep carries clockClass 6
+3. No CloudEvent is published during the sweep
+4. The SUT's BMCA does not reselect a different upstream master clock
+   during the observation period
+5. Every stimulus step's complementary upstream/downstream fitted
+   amplitudes jointly reach the configured amplitude's evidence floor -
+   otherwise the result is inconclusive: a tolerance test that does not
+   evidence the noise it applied proves nothing about tolerance
+
+== Test procedure
+
+1. Establish normal, locked conditions on the SUT, with the
+   noise-capable grandmaster armed on the jumphost and the free-running
+   monitors capturing each downstream port
+2. After the monitors settle, the harness verifies the grandmaster
+   supports the noise generator and the T-BC is locked, then applies
+   each step of the G.8271.1 network-limit table in turn, holding each
+   for its dwell
+3. After the final step the harness disables injection
+4. Verify the acceptance criteria against the collected data - once per
+   downstream port in bc-tolerance mode - recording the per-step
+   configured and measured (upstream and downstream) amplitudes, the
+   upstream and output time-error statistics, and any clockClass changes
+   or CloudEvents observed during the sweep, with charts of the output
+   time error through the sweep and the per-step stimulus evidence

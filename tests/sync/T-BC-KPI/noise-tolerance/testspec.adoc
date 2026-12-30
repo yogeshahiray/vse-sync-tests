@@ -9,24 +9,41 @@ the T-BC/T-TSC: that it tolerates dynamic time error (dTE) at its PTP input
 matching the G.8271.1 network limit (clause 7.3) without losing lock,
 switching reference, or raising an alarm.
 
-This single test implementation also covers *PERF-TBC002-R2: No Alarms*.
-R2 asks for the SUT to show no state changes, no alarms, and no reference
-switches while the maximum tolerable noise from G.8273.2 section 7.2 is
-applied at the PTP input - the same three checks this test already makes
-(see Acceptance criteria), and the same HW gap as R1 applies: this harness
-has no noise generator to apply or distinguish the G.8273.2 section 7.2
-profile from the G.8271.1 clause 7.3 one used for R1. Since this harness
-cannot drive or verify either stimulus, and the pass/fail evidence it reads
-back from the SUT is identical either way, R1 and R2 share this one test
-rather than duplicating the same checks under two names. R1 additionally
-records the output time error as context; R2 does not require that, but
-does no harm.
+*PERF-TBC002-R2: No Alarms or Holdover Under Tolerance* is implemented
+as its own sibling test, `noise-tolerance-no-alarms`, sharing this
+test's stimulus and collection run: G.8273.2 clause 7.2.2 sets the class
+C PTP-input tolerance by reference to the same G.8271.1 clause 7.3
+network limit, so one `bc-tolerance` collection produces both tests'
+verdicts, distinguished only by their acceptance criteria framing.
 
-IMPORTANT: This test needs a PTP impairment generator or analyser capable
-of emulated-GM mode, wired upstream of the SUT, to apply and verify a
-G.8271.1-conformant noise mask at the PTP input - this harness has no such
-generator. The sections below describe what this test implementation
-covers from data this harness already collects, and what it does not.
+In `bc-tolerance` mode the harness applies the stimulus itself: the
+jumphost grandmaster (a noise-capable linuxptp build) injects the
+G.8271.1 §7.3.1 regular-reference-point Class C step table
+(NOISE_TOLERANCE_STEPS - the same table the reference noise_tolerance.py
+uses) via its NOISE_GEN_NP management ID, each step's SET confirmed
+against the GM's response and injection guaranteed off on completion,
+interruption or failure. In `bc` mode no stimulus is applied (the noise,
+if any, came from external equipment this harness cannot see) and the
+test judges only the SUT's response; the stimulus-applied criteria below
+are skipped.
+
+In `bc-tolerance` mode the test runs once per downstream port (the same
+per-port pattern as the noise transfer tests): each port's Announce dump
+independently verifies that port's clockClass relay, and each port's
+monitor log records that port's output time error and evidences the
+applied stimulus. The node-level criteria - servo state, BMCA reference
+selection, cloud events - come from the same SUT daemon log and
+cloud-event-proxy log in every per-port test, so a node-level failure
+fails every port's test while a port-specific anomaly shows up only on
+that port's test. The SUT may also have different servo paths downstream
+(the primary port's PHC disciplined directly by ptp4l's PI servo, the
+others via DPLL -> ts2phc), so each port can behave differently under
+the same stimulus.
+
+IMPORTANT: It is critical to note that the results of this test are only valid
+when both the test environment and the System Under Test (SUT) have been
+independently validated. While requirements on their acceptability are not
+defined here, it is noted that they include timestamping accuracy.
 
 == Goal
 
@@ -41,39 +58,78 @@ and raises no alarm.
   the whole observation period (after an initial transient window)
 * Verify the SUT's BMCA does not reselect a different upstream master
   clock during the observation period
+* Verify (bc-tolerance mode) that the T-BC stays locked externally too:
+  every downstream Announce it relays during the sweep carries the
+  upstream GM's clockClass (6) - a class change is a holdover entry,
+  exactly what a tolerance test must catch
+* Verify (bc-tolerance mode) that no CloudEvent is published during the
+  sweep: cloud-event-proxy publishes only on state changes, so any event
+  in the window is an alarm/state change
+* Verify (bc-tolerance mode) that the applied stimulus is evidenced by
+  measurement: each step's tone is fit on both the upstream series (the
+  input as seen at the receiving port) and the externally captured
+  downstream series (the T-BC's output), and their fitted amplitudes must
+  jointly reach a floor fraction of the configured amplitude. This works
+  at every frequency because the two measurements are complementary -
+  upstream measures the stimulus minus what the clock tracked, downstream
+  what it tracked - so their magnitudes sum to at least the stimulus (by
+  the triangle inequality), whatever the servo bandwidth
 * Record the SUT's own upstream time-error statistics across the run
 * Record a downstream port's externally captured output time error across
-  the run, when that capture is available - this is not a pass/fail
-  criterion (G.8273.2 sets no output limit under tolerance conditions), but
-  clean output while the input is at the network limit is evidence the
-  clock tolerated the noise rather than merely failing to notice it
+  the run - this is not a pass/fail criterion (G.8273.2 sets no output
+  limit under tolerance conditions), but clean output while the input is
+  at the network limit is evidence the clock tolerated the noise rather
+  than merely failing to notice it
 
 == Out of scope
 
-* Generating the G.8271.1 clause 7.3 noise mask at the PTP input - this
-  needs a PTP impairment generator or analyser in emulated-GM mode, which
-  this harness has no hardware to drive. `tc netem`-style packet-loss
-  injection (used elsewhere in this repository, e.g.
-  `tests/system-tests/ran-du/tests/ptp-3wpc.go`) is not a substitute: it
-  shapes packet delivery, not a calibrated, verifiable phase/time-error
-  waveform, and cannot be shown to track the mask
-* Verifying the applied stimulus against the G.8271.1 mask - a tolerance
-  test that does not evidence the noise it applied proves nothing about
-  tolerance, but that evidence must come from the impairment generator's
-  own measurement, which this harness does not have
-* Determining the upstream-relayed clock class (e.g. via PARENT_DATA_SET):
-  this harness's existing PMC capture only queries
-  GRANDMASTER_SETTINGS_NP (the SUT's own self-declared settings when
-  acting as GM), which is the wrong query for what the SUT hears from its
-  own upstream reference. "No reference switch" is instead verified from
-  the SUT's own BMCA master-selection log events (see below)
 * Direct consumption of `openshift_ptp_clock_state`,
-  `openshift_ptp_clock_class`, or `openshift_ptp_interface_role` Prometheus
-  metrics, or PTP CloudEvents, as a live feed - this test instead uses the
-  SUT's own daemon log, already collected by this harness for every run,
-  as an equivalent, data-grounded proxy for lock state and alarms
+  `openshift_ptp_clock_class`, or `openshift_ptp_interface_role`
+  Prometheus metrics as a live feed - this test instead uses the SUT's
+  own daemon log (already collected for every run), the externally
+  captured downstream Announce clockClass and the cloud-event-proxy log
+  as equivalent, data-grounded proxies for lock state, clock class and
+  alarms
+* A PTP-input stimulus distinct from the G.8271.1 §7.3.1 network limit:
+  G.8273.2 clause 7.2.2 sets the class C PTP-input tolerance by
+  reference to that same network limit, so there is no separate mask to
+  apply (see `noise-tolerance-no-alarms` for the clause 7.2 test)
+* The simultaneous physical layer frequency input wander of G.8273.2
+  clause 7.2.2 (G.8262.1 clause 9 at the enhanced synchronous equipment
+  clock input): this harness has no SyncE/ESMC wander generator
 * Validation of the test environment or the SUT, and provision of the
   SUT or the external measurement device(s)
+
+== Acceptance criteria
+
+1. The SUT's upstream-facing port's servo state stays in the locked set
+   for the whole observation period (after an initial transient window)
+2. The SUT's BMCA does not reselect a different upstream master clock
+   during the observation period
+3. (bc-tolerance) The T-BC is locked before the sweep starts, and every
+   downstream Announce during the sweep carries clockClass 6
+4. (bc-tolerance) No CloudEvent is published during the sweep
+5. (bc-tolerance) Every stimulus step's complementary upstream/downstream
+   fitted amplitudes jointly reach the configured amplitude's evidence
+   floor - otherwise the result is inconclusive: a tolerance test that
+   does not evidence the noise it applied proves nothing about tolerance
+
+== Test procedure
+
+1. Establish normal, locked conditions on the SUT, with the
+   noise-capable grandmaster armed on the jumphost and the free-running
+   monitors capturing each downstream port
+2. After the monitors settle, the harness verifies the grandmaster
+   supports the noise generator and the T-BC is locked, then applies
+   each step of the G.8271.1 network-limit table in turn, holding each
+   for its dwell
+3. After the final step the harness disables injection
+4. Verify the acceptance criteria against the collected data - once per
+   downstream port in bc-tolerance mode - recording the per-step
+   configured and measured (upstream and downstream) amplitudes, the
+   upstream and output time-error statistics, and any clockClass changes
+   or CloudEvents observed during the sweep, with charts of the output
+   time error through the sweep and the per-step stimulus evidence
 
 == Acceptance criteria
 

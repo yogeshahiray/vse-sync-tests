@@ -1,0 +1,32 @@
+---
+display_name: "PERF-TBC003-R2: Noise Transfer Passband Gain (externally measured)"
+parameters:
+  # The passband gain - the gain the T-BC applies to input time errors it
+  # fully tracks, i.e. the DC gain of the fitted transfer characteristic -
+  # must stay below this (G.8273.2 Table VI.4 caps the low-tone gain at
+  # 0.1 dB, ~1.1%: a compliant T-BC reproduces tracked errors without
+  # amplifying them).
+  max-passband-gain/db: 0.1
+  # G.8273.2 Table VI.4 applies an allowance N (ns, peak-to-peak) to the
+  # output amplitude limits - the allowed maximum is the clean maximum
+  # + N - accounting for the DUT's own noise generation riding on top
+  # of the transferred noise plus measurement uncertainty. N is not
+  # defined by the ITU spec (it depends on the noise accounting
+  # method); 10 ns is the Calnex Paragon Neo value for least-squares
+  # estimation, which the reference implementation also uses:
+  # https://calnexsolutions.atlassian.net/wiki/spaces/KB/pages/2031620
+  # Set 0 for the clean limits.
+  noise-allowance/ns: 10
+  # G0 is only constrained when tones sit well inside the passband (below
+  # half the fitted corner frequency, where the first-order rolloff is
+  # under 1 dB); fewer passband tones than this makes the result
+  # inconclusive.
+  min-passband-tones: 2
+  # A fit needs measured points on both sides of the -3 dB crossing;
+  # fewer valid tones than this cannot bracket the model, and the
+  # result is inconclusive.
+  min-tones: 6
+  # U is twice the standard deviation of the fitted passband gain over
+  # seeded bootstrap resamples of the per-tone gains.
+  bootstrap-samples: 200
+  bootstrap-seed: 20261229

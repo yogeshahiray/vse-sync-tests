@@ -2,7 +2,9 @@
 
 """Test cases for vse_sync_pp.analyzers.noise_tolerance"""
 
+import math
 import random
+from collections import namedtuple
 from decimal import Decimal
 from unittest import TestCase
 
@@ -126,3 +128,243 @@ class TestNoiseToleranceAnalyzer(TestCase):
         analyzer.collect(tuple(rows), ())
         self.assertEqual(analyzer.result, False)
         self.assertEqual(analyzer.reason, "missing test samples")
+
+
+# --- bc-tolerance mode: stimulus-applied verdict criteria ---
+
+EPOCH_BASE = 1800000000.0
+STATE_LOCKED = 6
+STATE_HOLDOVER = 135
+
+ANNOUNCE = namedtuple('ANNOUNCE', ('timestamp', 'clock_class', 'clockAccuracy', 'offsetScaledLogVariance'))
+CLOUD_EVENT = namedtuple('CLOUD_EVENT', ('timestamp', 'event_type', 'latency_ns'))
+
+STEPS = (
+    (0.05, 400, 100.0),
+    (0.2, 400, 80.0),
+    (0.5, 400, 60.0),
+)
+
+
+def tolerance_config(**overrides):
+    """Return a `Config` with the stimulus-evidence parameter included"""
+    parameters = {
+        'transient-period/s': 0,
+        'min-test-duration/s': 10,
+        'stimulus-evidence-floor': 0.5,
+    }
+    parameters.update(overrides)
+    return Config(parameters=parameters)
+
+
+def tolerance_sweep_events(steps, recovery=0, complete=True):
+    """Return sweep event dicts for `steps` as (hz, dwell, amp) triples"""
+    events = [{'event': 'sweep_start', 'epoch': EPOCH_BASE}]
+    now = EPOCH_BASE
+    for hz, dwell, amp in steps:
+        events.append({
+            'event': 'tone', 'epoch': now, 'hz': hz, 'amp_ns': amp,
+            'recovery_s': recovery, 'dwell_s': dwell,
+        })
+        now += recovery + dwell
+    events.append({'event': 'sweep_end', 'epoch': now + 1, 'complete': complete})
+    return events
+
+
+def tolerance_announce_rows(events, pre_roll=120.0, holdover_at=None, holdover_until=None):
+    """Return clockClass 6 rows at 8 Hz around the sweep"""
+    rows = []
+    t = events[0]['epoch'] - pre_roll
+    end = events[-1]['epoch'] + 5.0
+    while t < end:
+        clock_class = STATE_LOCKED
+        if holdover_at is not None and holdover_at <= t < (holdover_until or holdover_at + 0.25):
+            clock_class = STATE_HOLDOVER
+        rows.append(ANNOUNCE(Decimal(str(round(t, 3))), clock_class, '0x21', '0x4E5D'))
+        t += 0.125
+    return rows
+
+
+def split_tone_rows(events, steps, rate=16, fc=0.07, seed=2):
+    """Return (upstream, downstream) row tuples whose amplitudes decompose a
+    per-step stimulus into (1 - H) and H parts for a first-order response
+    with corner `fc` - the physical relationship the stimulus-evidence
+    criterion relies on"""
+    rng = random.Random(seed)
+    upstream, downstream = [], []
+    t = events[0]['epoch'] - 60.0
+    end = events[-1]['epoch'] + 5.0
+    tone_windows = [
+        (float(e['epoch']), float(e['epoch']) + float(e['dwell_s']), float(e['hz']), float(e['amp_ns']))
+        for e in events if e.get('event') == 'tone']
+    while t < end:
+        up = rng.uniform(-0.5, 0.5)
+        down = rng.uniform(-0.5, 0.5)
+        for start, end_w, hz, amp in tone_windows:
+            if start <= t < end_w:
+                gain = 1.0 / math.sqrt(1.0 + (hz / fc) ** 2)
+                phase = 2.0 * math.pi * hz * (t - start)
+                up += amp * (1.0 - gain) * math.sin(phase)
+                down += amp * gain * math.sin(phase)
+                break
+        upstream.append((Decimal(str(round(t, 6))), 'master', up, 's2', 0, 11))
+        downstream.append((Decimal(str(round(t, 6))), 'master', down, 's0', 0, 11))
+        t += 1.0 / rate
+    return tuple(upstream), tuple(downstream)
+
+
+class TestNoiseToleranceStimulusAnalyzer(TestCase):
+    """Stimulus-applied verdict criteria (bc-tolerance mode)"""
+
+    def collect_full(self, events, upstream, downstream, announce, cloud=()):
+        analyzer = NoiseToleranceAnalyzer(tolerance_config())
+        analyzer.collect(upstream, (), downstream_rows=downstream,
+                         announce_rows=announce, cloud_event_rows=cloud,
+                         sweep_events=events)
+        return analyzer
+
+    def test_stimulus_pass(self):
+        """A tolerated stimulus passes: locked throughout, no events,
+        stimulus evidenced by the complementary upstream/downstream fits"""
+        events = tolerance_sweep_events(STEPS)
+        upstream, downstream = split_tone_rows(events, STEPS)
+        analyzer = self.collect_full(events, upstream, downstream,
+                                     tolerance_announce_rows(events))
+        self.assertTrue(analyzer.result, analyzer.reason)
+        self.assertIsNone(analyzer.reason)
+        steps = analyzer.analysis['stimulus']['steps']
+        self.assertEqual(len(steps), len(STEPS))
+        for step, (hz, _d, amp) in zip(steps, STEPS):
+            self.assertEqual(step['hz'], hz)
+            self.assertIsNotNone(step['upstream-amplitude/ns'])
+            self.assertIsNotNone(step['downstream-amplitude/ns'])
+
+    def test_stimulus_clock_class_change_fails(self):
+        """A clockClass change during the sweep fails: holdover entry is
+        exactly what a tolerance test must catch"""
+        events = tolerance_sweep_events(STEPS)
+        upstream, downstream = split_tone_rows(events, STEPS)
+        holdover_at = events[2]['epoch']
+        analyzer = self.collect_full(events, upstream, downstream,
+                                     tolerance_announce_rows(events, holdover_at=holdover_at))
+        self.assertEqual(analyzer.result, False)
+        self.assertEqual(analyzer.reason, "clock class left locked during the sweep")
+        self.assertEqual(len(analyzer.analysis['stimulus']['steps']), len(STEPS))
+
+    def test_stimulus_cloud_event_fails(self):
+        """Any CloudEvent published during the sweep fails: cloud-event-proxy
+        publishes only on state changes"""
+        events = tolerance_sweep_events(STEPS)
+        upstream, downstream = split_tone_rows(events, STEPS)
+        cloud = (CLOUD_EVENT(Decimal(str(events[2]['epoch'] + 10)),
+                             'event.sync.ptp-status.ptp-state-change', 1000),)
+        analyzer = self.collect_full(events, upstream, downstream,
+                                     tolerance_announce_rows(events), cloud=cloud)
+        self.assertEqual(analyzer.result, False)
+        self.assertIn("cloud event raised", analyzer.reason)
+        self.assertIn('cloud_events_in_sweep', analyzer.analysis)
+
+    def test_stimulus_not_evidenced_is_error(self):
+        """A stimulus the measurements cannot evidence is inconclusive: the
+        tolerance verdict would prove nothing about tolerance"""
+        events = tolerance_sweep_events(STEPS)
+        # No tone content in either stream: only noise
+        upstream = _upstream_rows(6000)
+        downstream = _upstream_rows(6000, seed=3)
+        # But the timestamps must still span the sweep window
+        upstream = tuple((Decimal(EPOCH_BASE - 60 + i / 16.0), r[1], r[2], r[3], r[4], r[5])
+                         for i, r in enumerate(upstream))
+        downstream = upstream
+        analyzer = self.collect_full(events, upstream, downstream,
+                                     tolerance_announce_rows(events))
+        self.assertEqual(analyzer.result, "error")
+        self.assertIn("stimulus not evidenced", analyzer.reason)
+
+    def test_stimulus_no_downstream_is_error(self):
+        """Stimulus evidence needs the downstream capture"""
+        events = tolerance_sweep_events(STEPS)
+        upstream, _downstream = split_tone_rows(events, STEPS)
+        analyzer = self.collect_full(events, upstream, (),
+                                     tolerance_announce_rows(events))
+        self.assertEqual(analyzer.result, "error")
+        self.assertIn("no downstream capture", analyzer.reason)
+
+    def test_stimulus_not_locked_before_sweep_is_error(self):
+        """A T-BC not locked before the sweep is an error, not a fail"""
+        events = tolerance_sweep_events(STEPS)
+        upstream, downstream = split_tone_rows(events, STEPS)
+        # Holdover covering the whole pre-roll window: the last Announce
+        # before the sweep start is not class 6.
+        announce = tolerance_announce_rows(events, holdover_at=EPOCH_BASE - 119,
+                                           holdover_until=EPOCH_BASE)
+        analyzer = self.collect_full(events, upstream, downstream, announce)
+        self.assertEqual(analyzer.result, "error")
+        self.assertEqual(analyzer.reason, "T-BC not locked before the sweep")
+
+    def test_stimulus_incomplete_sweep_is_error(self):
+        """An interrupted sweep is an error"""
+        events = tolerance_sweep_events(STEPS, complete=False)
+        upstream, downstream = split_tone_rows(events, STEPS)
+        analyzer = self.collect_full(events, upstream, downstream,
+                                     tolerance_announce_rows(events))
+        self.assertEqual(analyzer.result, "error")
+        self.assertIn("incomplete sweep", analyzer.reason)
+
+    def test_truncated_sweep_class_change_fails(self):
+        """A sweep cut short mid-run still fails when a criterion already
+        fired: the failure happened during stimulus the sweep did apply"""
+        events = [e for e in tolerance_sweep_events(STEPS)
+                  if e.get('event') != 'sweep_end']
+        upstream, downstream = split_tone_rows(events, STEPS)
+        holdover_at = events[2]['epoch']
+        analyzer = self.collect_full(events, upstream, downstream,
+                                     tolerance_announce_rows(events, holdover_at=holdover_at))
+        self.assertEqual(analyzer.result, False)
+        self.assertEqual(analyzer.reason, "clock class left locked during the sweep")
+        self.assertIsNotNone(analyzer.analysis['sweep_start'])
+        self.assertFalse(analyzer.analysis['sweep']['complete'])
+
+    def test_truncated_sweep_clean_is_error(self):
+        """A clean but interrupted sweep is inconclusive: the remaining
+        steps of the mask were never applied"""
+        events = [e for e in tolerance_sweep_events(STEPS)
+                  if e.get('event') != 'sweep_end']
+        upstream, downstream = split_tone_rows(events, STEPS)
+        analyzer = self.collect_full(events, upstream, downstream,
+                                     tolerance_announce_rows(events))
+        self.assertEqual(analyzer.result, "error")
+        self.assertIn("incomplete sweep", analyzer.reason)
+        self.assertIn("interrupted", analyzer.reason)
+        self.assertFalse(analyzer.analysis['sweep']['complete'])
+
+    def test_truncated_step_marked(self):
+        """The step the interruption cut short is marked in the analysis:
+        its fit understates the amplitude (rescaled by the full dwell)"""
+        events = [e for e in tolerance_sweep_events(STEPS)
+                  if e.get('event') != 'sweep_end']
+        upstream, downstream = split_tone_rows(events, STEPS)
+        # Cut every stream 100 s into the last step's 400 s dwell
+        last_tone = [e for e in events if e.get('event') == 'tone'][-1]
+        cutoff = float(last_tone['epoch']) + 100.0
+        announce = tuple(r for r in tolerance_announce_rows(events)
+                         if float(r[0]) <= cutoff)
+        upstream = tuple(r for r in upstream if float(r[0]) <= cutoff)
+        downstream = tuple(r for r in downstream if float(r[0]) <= cutoff)
+        analyzer = self.collect_full(events, upstream, downstream, announce)
+        self.assertEqual(analyzer.result, "error")
+        steps = analyzer.analysis['stimulus']['steps']
+        self.assertTrue(steps[-1]['truncated'])
+        self.assertFalse(steps[0]['truncated'])
+        # The verdict short-circuited before the evidence gate, but the
+        # fits are still reported as evidence.
+        self.assertIsNotNone(steps[0]['upstream-amplitude/ns'])
+        self.assertIsNotNone(steps[0]['downstream-amplitude/ns'])
+
+    def test_legacy_mode_unchanged(self):
+        """Without sweep events the legacy (bc-mode) verdict applies: no
+        announce/cloud/evidence criteria"""
+        analyzer = NoiseToleranceAnalyzer(tolerance_config())
+        analyzer.collect(_upstream_rows(1200), ())
+        self.assertTrue(analyzer.result)
+        self.assertIsNone(analyzer.reason)
+        self.assertNotIn('stimulus', analyzer.analysis)

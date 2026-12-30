@@ -471,24 +471,49 @@ on the jumphost.
 `tests/sync/T-BC-KPI/noise-tolerance` verifies the T-BC/T-TSC tolerates
 dynamic time error noise at its PTP input matching the G.8271.1 clause 7.3
 network limit without losing lock, switching upstream reference, or raising
-an alarm (PERF-TBC002-R1). The same test also covers PERF-TBC002-R2 ("No
-Alarms" under the G.8273.2 section 7.2 maximum tolerable noise level): the
-checks the two requirements ask for - no state change, no alarms, no
-reference switch - are identical, and this harness has no noise generator
-to distinguish the two input profiles either way, so R1 and R2 share one
-test instead of duplicating the same checks under two names. It runs
-unconditionally in `-m bc` mode, since it reads only the SUT's own
-already-collected daemon log (the same log `ptp4l-offset-to-grandmaster`
-uses) for lock-state and reference-selection evidence; if a jumphost is
-also configured, it reports the primary downstream port's output time
-error alongside, for context only - G.8273.2 sets no output limit under
-tolerance conditions.
+an alarm (PERF-TBC002-R1). Its sibling test `noise-tolerance-no-alarms`
+covers PERF-TBC002-R2 (No Alarms or Holdover Under Tolerance): G.8273.2
+clause 7.2.2 sets the class C PTP-input tolerance by reference to that
+same G.8271.1 clause 7.3 network limit, so both tests share one
+`bc-tolerance` collection run and differ only in their acceptance
+criteria framing - R2 checks no state changes, no alarms, and no
+reference switches.
 
-IMPORTANT: Generating and verifying the G.8271.1 noise mask itself needs a
-PTP impairment generator or analyser in emulated-GM mode wired upstream of
-the SUT - this harness has no such hardware. This test judges the SUT's
-response from data already collected; see its testspec.adoc for the full
-scope and gap.
+It runs in two modes. In `-m bc` mode it judges only the SUT's response,
+from the SUT's own already-collected daemon log (the same log
+`ptp4l-offset-to-grandmaster` uses) for lock-state and
+reference-selection evidence; if a jumphost is also configured, it reports
+the primary downstream port's output time error alongside, for context
+only - G.8273.2 sets no output limit under tolerance conditions. In `-m
+bc-tolerance` mode the harness applies the stimulus itself: the jumphost
+grandmaster (a noise-capable linuxptp build, see the jumphost setup
+above) injects the G.8271.1 §7.3.1 regular-reference-point Class C step
+table (`NOISE_TOLERANCE_STEPS` in `cmd/e2e.sh`, ~3 h) via its
+`NOISE_GEN_NP` management ID, and the test additionally verifies that the
+T-BC stays locked externally (every downstream Announce during the sweep
+carries clockClass 6 - a class change is a holdover entry), that no
+CloudEvent was published during the sweep (cloud-event-proxy publishes
+only on state changes, so any event is an alarm/state change), and that
+the applied stimulus is evidenced by measurement: each step's tone is fit
+on both the SUT's upstream series (the input as seen at the receiving
+port) and the externally captured downstream series (the output), whose
+fitted amplitudes must jointly reach the configured amplitude - they
+measure complementary parts of the stimulus, so their magnitudes sum to
+at least it whatever the servo bandwidth. The per-step configured and
+measured amplitudes, and charts of the output time error through the
+sweep and the per-step stimulus evidence, are recorded with the result.
+Like the other noise modes it requires `JUMPHOST_IP` and cannot be
+combined with the regular T-BC KPI tests (the deliberate input
+disturbance breaks their locked-window assumptions).
+
+The `bc-tolerance` test runs once per downstream port (the same per-port
+pattern as the noise transfer tests): each port's test independently
+verifies that port's clockClass relay and output time error, while the
+node-level criteria (servo state, BMCA reference selection, cloud events)
+come from the same SUT daemon log and cloud-event-proxy log in every
+per-port test. The SUT has different servo paths downstream (ptp4l's PI
+servo on the primary port's PHC, DPLL → ts2phc on the others), so each
+port can behave differently under the same stimulus.
 
 == T-BC Network Rearrangement Transient Baseline
 
@@ -570,6 +595,58 @@ SUT's configured holdover timeout to produce a meaningful result:
 [source,shell]
 ----
 JUMPHOST_IP=10.6.6.10 HOLDOVER_WINDOW=14700 ./cmd/e2e.sh -d 15000s -m bc-holdover ~/kubeconfig
+----
+
+== T-BC Noise Transfer Bandwidth Test
+
+`tests/sync/T-BC-KPI/noise-transfer-bandwidth/` (PERF-TBC003-R1) verifies
+that the T-BC's noise transfer bandwidth - the frequency where its output
+response to a sinusoidal input time error falls 3 dB below its DC gain -
+lies between 0.05 Hz and 0.1 Hz. Like the holdover modes, it has its own
+`e2e.sh` mode (`bc-noise`) because the deliberate input disturbance breaks
+the regular T-BC KPI tests' locked-window assumptions, and it requires
+`JUMPHOST_IP`.
+
+The stimulus applies sinusoidal time-error tones to the T-BC's PTP input
+via the jumphost grandmaster's `NOISE_GEN_NP` management ID, at a
+frequency grid bracketing the 0.05-0.1 Hz window with points on both
+sides (0.02-0.3 Hz), each held long enough to fit several cycles. The
+harness verifies every `SET` against the GM's response, requires the
+T-BC to be locked before starting, and always disables injection on
+completion, interruption or failure. The response is measured on each
+downstream port by the same external machinery the holdover tests use -
+the jumphost's free-running monitors, hardware-timestamped against the
+GNSS-disciplined PHC the transmitter references - and each port's test
+fits its tones, computes the per-tone gain, fits a first-order low-pass
+transfer characteristic, and locates the -3 dB bandwidth by
+interpolation across the grid. The result is inconclusive if the grid
+cannot resolve the bandwidth to better than the target window. The
+report includes the frequency grid, the dwell per point, the fitted
+bandwidth and its uncertainty U. One test pair per port (the SUT has
+different servo paths downstream: ptp4l's PI servo and DPLL → ts2phc).
+The passband gain target is applied with G.8273.2 Table VI.4's noise
+allowance N (10 ns peak-to-peak, the Calnex Paragon Neo value for
+least-squares estimation, which the reference implementation also uses)
+added to the clean maximum output amplitude - with a 200 ns peak-to-peak
+injected passband amplitude this widens the 0.1 dB clean target to
+roughly +0.52 dB; the analysis records both targets and the chart draws
+both.
+
+*Jumphost prerequisites* (beyond the standard downstream-capture
+setup): the grandmaster must be a noise-capable linuxptp build
+(`NOISE_GEN_NP` implemented) - arm it in place of the stock
+`ptp4l-gm.service` via a systemd drop-in or similar - and its matching
+`pmc` must be staged at `/opt/linuxptp-test/pmc` (override with
+`NOISE_PMC_BIN`). The GM's writable UDS defaults to `/var/run/ptp4l`
+(override with `NOISE_GM_UDS`). `e2e.sh` verifies both before
+collection starts.
+
+The sweep takes ~37 minutes plus `NOISE_SWEEP_DELAY` (120 s) monitor
+settling; the minimum `DURATION` is validated at startup (~40 min):
+
+[source,shell]
+----
+JUMPHOST_IP=10.6.6.10 ./cmd/e2e.sh -d 2500s -m bc-noise ~/kubeconfig
 ----
 
 == Development Setup

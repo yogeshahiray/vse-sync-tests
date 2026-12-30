@@ -1,0 +1,108 @@
+ifdef::env-github[]
+:important-caption: :heavy_exclamation_mark:
+endif::[]
+
+= T-BC KPI: PERF-TBC003-R2: Noise Transfer Passband Gain (externally measured)
+
+This test verifies a project-defined Key Performance Indicator (KPI) for the
+T-BC: the passband gain of its noise transfer characteristic - the gain
+the T-BC applies to input time errors it fully tracks - must stay below
+0.1 dB (~1.1%). A compliant boundary clock reproduces tracked errors
+without amplifying them; G.8273.2 Table VI.4 caps the low-tone gain at
+0.1 dB for the same reason.
+
+It shares the entire stimulus and measurement pipeline with
+PERF-TBC003-R1 (see `noise-transfer-bandwidth`): the jumphost
+grandmaster injects sinusoidal time-error tones into the PTP input via
+its `NOISE_GEN_NP` management ID (added to Sync/Follow_Up correction
+fields, subtracted from Delay_Resp, so the T-BC's servo sees pure time
+error while its path delay stays clean), and the jumphost's
+free-running monitors - hardware-timestamped against the same
+GNSS-disciplined PHC the transmitter references - measure each
+downstream port's response at 16 Hz, one test per port (the same
+per-port pattern as PERF-TBC003-R1). One `bc-noise` collection run
+feeds all of them; no separate sweep is needed.
+
+The passband gain itself is the DC gain G0 of the same first-order
+low-pass model the bandwidth test fits to the per-tone gains: the
+per-tone output amplitudes are recovered by joint DC + sine + cosine
+least-squares fits over each tone's measurement window (after the
+per-tone recovery period), the per-tone gain is the ratio to the
+injected amplitude, and the model's G0 pools the passband tones'
+measurements while separating them from the corner rolloff.
+
+IMPORTANT: It is critical to note that the results of this test are only valid
+when both the test environment and the System Under Test (SUT) have been
+independently validated. While requirements on their acceptability are not
+defined here, it is noted that they include timestamping accuracy.
+
+== Goal
+
+Verify that the T-BC does not amplify input time errors it tracks: the
+fitted passband gain (DC gain of the transfer characteristic) stays
+below 0.1 dB.
+
+== Scope
+
+* Verify the T-BC is locked (clockClass 6 relayed in downstream Announce
+  messages) immediately before the sweep, with per-tone lock gating as
+  in PERF-TBC003-R1
+* Fit the transfer characteristic from the measured per-tone gains and
+  extract its DC gain
+* Verify the grid provides passband coverage: at least
+  `min-passband-tones` measured tones below half the fitted corner
+  frequency (where the first-order rolloff is under 1 dB), since G0 is
+  otherwise unconstrained by the data
+* Report the fitted passband gain, its bootstrap uncertainty U, and the
+  per-tone gains of the passband tones
+
+== Out of scope
+
+* Independent validation of the test environment
+* Independent validation of the SUT
+* Provision SUT
+* The -3 dB bandwidth itself (PERF-TBC003-R1)
+* G.8273.2 Table VI.4 mask compliance across the full standard tone set
+* Noise tolerance limits, alarms, reference switches or holdover
+  behaviour under the stepped G.8271.1 stimulus (see `noise-tolerance`,
+  PERF-TBC002-R1/R2)
+
+== Acceptance criteria
+
+1. The sweep completes with the T-BC locked before it, and at least
+   `min-tones` tones hold lock and produce valid fits
+2. At least `min-passband-tones` of those tones lie below half the
+   fitted corner frequency (passband coverage)
+3. The fitted passband gain's uncertainty U resolves the gain against
+   the allowance-adjusted target (the confidence band does not straddle
+   it); otherwise the result is inconclusive
+4. The fitted passband gain is below the allowance-adjusted target
+
+The target is applied as G.8273.2 Table VI.4 prescribes: with an
+allowance N (ns, peak-to-peak) added to the clean maximum output
+amplitude - the DUT's own noise generation rides on top of the
+transferred noise, and N accounts for it and for measurement
+uncertainty. N is not defined by the ITU spec (it depends on the noise
+accounting method); the configured default, 10 ns, is the Calnex Paragon
+Neo value for least-squares estimation, which the reference
+implementation also uses
+(https://calnexsolutions.atlassian.net/wiki/spaces/KB/pages/2031620).
+With a 200 ns peak-to-peak injected passband amplitude this widens the
+0.1 dB clean target to roughly +0.52 dB. The allowance widens the limit
+only - it does not change the measured samples or the fitted gain - and
+the analysis records both the clean and adjusted targets, with the chart
+drawing both. Check the allowance's suitability for your own measurement
+setup; it is not a universal instrument-accuracy or conformance
+guarantee.
+
+== Test procedure
+
+1. Establish normal, locked conditions on the SUT, with the
+   noise-capable grandmaster armed on the jumphost and the free-running
+   monitor capturing the downstream port
+2. Run the noise transfer sweep (shared with PERF-TBC003-R1)
+3. Fit each locked tone's output amplitude from the monitor log,
+   compute the per-tone gains, fit the first-order transfer
+   characteristic, and extract its DC gain
+4. Verify the acceptance criteria against the 0.1 dB target, reporting
+   the fitted passband gain, U and the passband tones' gains
