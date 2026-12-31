@@ -62,8 +62,8 @@ class TestNoiseToleranceAnalyzer(TestCase):
         self.assertEqual(analyzer.result, False)
         self.assertEqual(analyzer.reason, "lost lock")
         analysis = analyzer.analysis
-        self.assertEqual(analysis['lock_loss_count'], 1)
-        self.assertEqual(analysis['first_lock_loss']['state'], 's1')
+        self.assertEqual(analysis['Lock loss count'], 1)
+        self.assertEqual(analysis['First lock loss']['state'], 's1')
 
     def test_reference_switch(self):
         """More than one distinct selected master clock id fails"""
@@ -75,7 +75,7 @@ class TestNoiseToleranceAnalyzer(TestCase):
         self.assertEqual(analyzer.result, False)
         self.assertEqual(analyzer.reason, "reference switch detected")
         self.assertEqual(
-            analyzer.analysis['selected_master_clock_ids'],
+            analyzer.analysis['Selected master clock IDs'],
             ['aaaaaa.fffe.111111', 'bbbbbb.fffe.222222'],
         )
 
@@ -87,10 +87,10 @@ class TestNoiseToleranceAnalyzer(TestCase):
         self.assertTrue(analyzer.result)
         self.assertIsNone(analyzer.reason)
         analysis = analyzer.analysis
-        self.assertEqual(analysis['selected_master_clock_ids'], [])
-        self.assertEqual(analysis['lock_loss_count'], 0)
+        self.assertEqual(analysis['Selected master clock IDs'], [])
+        self.assertEqual(analysis['Lock loss count'], 0)
         self.assertNotIn('first_lock_loss', analysis)
-        self.assertIsNone(analysis['output_time_error/ns'])
+        self.assertIsNone(analysis['Measured output time error (ns)'])
 
     def test_pass_single_master_event(self):
         """A single selected-master event (the initial selection) is not a switch"""
@@ -102,9 +102,9 @@ class TestNoiseToleranceAnalyzer(TestCase):
         self.assertTrue(analyzer.result)
         self.assertIsNone(analyzer.reason)
         self.assertEqual(
-            analyzer.analysis['selected_master_clock_ids'], ['aaaaaa.fffe.111111'])
+            analyzer.analysis['Selected master clock IDs'], ['aaaaaa.fffe.111111'])
 
-    def test_output_time_error_reported_when_given(self):
+    def test_measured_output_te_reported_when_given(self):
         """A downstream capture, when given, is reported but does not affect
         the verdict even when it looks poor"""
         analyzer = NoiseToleranceAnalyzer(noise_tolerance_config())
@@ -113,7 +113,7 @@ class TestNoiseToleranceAnalyzer(TestCase):
         )
         analyzer.collect(_upstream_rows(1200), (), downstream_rows=downstream)
         self.assertTrue(analyzer.result)
-        output_stats = analyzer.analysis['output_time_error/ns']
+        output_stats = analyzer.analysis['Measured output time error (ns)']
         self.assertIsNotNone(output_stats)
         self.assertEqual(output_stats['mean'], 1000000)
 
@@ -225,19 +225,63 @@ class TestNoiseToleranceStimulusAnalyzer(TestCase):
 
     def test_stimulus_pass(self):
         """A tolerated stimulus passes: locked throughout, no events,
-        stimulus evidenced by the complementary upstream/downstream fits"""
+        stimulus evidenced by the complementary perceived/measured fits"""
         events = tolerance_sweep_events(STEPS)
         upstream, downstream = split_tone_rows(events, STEPS)
         analyzer = self.collect_full(events, upstream, downstream,
                                      tolerance_announce_rows(events))
         self.assertTrue(analyzer.result, analyzer.reason)
         self.assertIsNone(analyzer.reason)
-        steps = analyzer.analysis['stimulus']['steps']
+        steps = analyzer.analysis['Stimulus evidence per step']
         self.assertEqual(len(steps), len(STEPS))
         for step, (hz, _d, amp) in zip(steps, STEPS):
-            self.assertEqual(step['hz'], hz)
-            self.assertIsNotNone(step['upstream-amplitude/ns'])
-            self.assertIsNotNone(step['downstream-amplitude/ns'])
+            self.assertEqual(step['Frequency (Hz)'], hz)
+            self.assertIsNotNone(step['Perceived TR pk-pk (ns)'])
+            self.assertIsNotNone(step['Measured output pk-pk (ns)'])
+            self.assertIsNotNone(step['Residual (ns)'])
+            # Peak-to-peak values: twice the fitted sine amplitude
+            self.assertAlmostEqual(step['Configured pk-pk (ns)'], 2.0 * amp)
+            # The windowed fit (option 3) recovers the transferred tone:
+            # at the lowest step the T-BC tracks it fully, so the
+            # measured-output pk-pk must approach the configured pk-pk
+            # without the false amplification a clock-wander-inflated fit
+            # would show.
+            if hz == STEPS[0][0]:
+                self.assertLess(step['Measured output pk-pk (ns)'],
+                                1.05 * step['Configured pk-pk (ns)'])
+
+    def test_windowed_fit_ignores_clock_wander(self):
+        """The G.8273.2 Amd. 2 appendix VI option 3 per-window fit leaves
+        the clock's own noise generation in the residual: a slow wander
+        superimposed on a transferred tone must not inflate the measured
+        output amplitude (which the alignment-free global fit's
+        duration/dwell rescale would multiply by up to 5.5x)"""
+        from vse_sync_pp.analyzers.noise_tolerance import (
+            _fit_step_amplitudes, _fit_step_amplitudes_windowed)
+        from vse_sync_pp.analyzers.ptp4l import _port_dataframe
+        hz, dwell, amp = 0.0015, 2000, 284.0
+        steps = [{'event': 'tone', 'epoch': 1800000000.0, 'hz': hz,
+                  'amp_ns': amp, 'recovery_s': 0, 'dwell_s': dwell}]
+        # A tone transferred at unity gain, plus 10 ns of slow clock
+        # wander (well inside the class C dTE budget) riding on top.
+        rows = []
+        t = 1800000000.0
+        while t < 1800000000.0 + dwell:
+            wander = 10.0 * math.sin(2.0 * math.pi * 0.0002 * (t - 1800000000.0))
+            tone = amp * math.sin(2.0 * math.pi * hz * (t - 1800000000.0))
+            rows.append((Decimal(str(round(t, 6))), 'master', tone + wander, 's0', 0, 11))
+            t += 1.0 / 16.0
+        frame = _port_dataframe(rows)
+        windowed, residual = _fit_step_amplitudes_windowed(frame, steps)
+        self.assertIsNotNone(windowed[0])
+        self.assertLess(abs(windowed[0] - amp), 0.02 * amp)
+        self.assertLess(residual[0], 15.0)
+        # The global fit (with its duration/dwell rescale, here 1.0 since
+        # the series is exactly one dwell) is not inflated either in this
+        # degenerate case - the regression it guards against appears when
+        # the series spans many dwells, as the full-sweep tests cover.
+        global_fit = _fit_step_amplitudes(frame, steps)
+        self.assertLess(abs(global_fit[0] - amp), 0.05 * amp)
 
     def test_stimulus_clock_class_change_fails(self):
         """A clockClass change during the sweep fails: holdover entry is
@@ -249,7 +293,7 @@ class TestNoiseToleranceStimulusAnalyzer(TestCase):
                                      tolerance_announce_rows(events, holdover_at=holdover_at))
         self.assertEqual(analyzer.result, False)
         self.assertEqual(analyzer.reason, "clock class left locked during the sweep")
-        self.assertEqual(len(analyzer.analysis['stimulus']['steps']), len(STEPS))
+        self.assertEqual(len(analyzer.analysis['Stimulus evidence per step']), len(STEPS))
 
     def test_stimulus_cloud_event_fails(self):
         """Any CloudEvent published during the sweep fails: cloud-event-proxy
@@ -262,7 +306,7 @@ class TestNoiseToleranceStimulusAnalyzer(TestCase):
                                      tolerance_announce_rows(events), cloud=cloud)
         self.assertEqual(analyzer.result, False)
         self.assertIn("cloud event raised", analyzer.reason)
-        self.assertIn('cloud_events_in_sweep', analyzer.analysis)
+        self.assertIn('Cloud events during sweep', analyzer.analysis)
 
     def test_stimulus_not_evidenced_is_error(self):
         """A stimulus the measurements cannot evidence is inconclusive: the
@@ -321,8 +365,8 @@ class TestNoiseToleranceStimulusAnalyzer(TestCase):
                                      tolerance_announce_rows(events, holdover_at=holdover_at))
         self.assertEqual(analyzer.result, False)
         self.assertEqual(analyzer.reason, "clock class left locked during the sweep")
-        self.assertIsNotNone(analyzer.analysis['sweep_start'])
-        self.assertFalse(analyzer.analysis['sweep']['complete'])
+        self.assertIsNotNone(analyzer.analysis['Sweep start'])
+        self.assertFalse(analyzer.analysis['Sweep']['complete'])
 
     def test_truncated_sweep_clean_is_error(self):
         """A clean but interrupted sweep is inconclusive: the remaining
@@ -335,7 +379,7 @@ class TestNoiseToleranceStimulusAnalyzer(TestCase):
         self.assertEqual(analyzer.result, "error")
         self.assertIn("incomplete sweep", analyzer.reason)
         self.assertIn("interrupted", analyzer.reason)
-        self.assertFalse(analyzer.analysis['sweep']['complete'])
+        self.assertFalse(analyzer.analysis['Sweep']['complete'])
 
     def test_truncated_step_marked(self):
         """The step the interruption cut short is marked in the analysis:
@@ -352,13 +396,13 @@ class TestNoiseToleranceStimulusAnalyzer(TestCase):
         downstream = tuple(r for r in downstream if float(r[0]) <= cutoff)
         analyzer = self.collect_full(events, upstream, downstream, announce)
         self.assertEqual(analyzer.result, "error")
-        steps = analyzer.analysis['stimulus']['steps']
-        self.assertTrue(steps[-1]['truncated'])
-        self.assertFalse(steps[0]['truncated'])
+        steps = analyzer.analysis['Stimulus evidence per step']
+        self.assertTrue(steps[-1]['Truncated'])
+        self.assertFalse(steps[0]['Truncated'])
         # The verdict short-circuited before the evidence gate, but the
         # fits are still reported as evidence.
-        self.assertIsNotNone(steps[0]['upstream-amplitude/ns'])
-        self.assertIsNotNone(steps[0]['downstream-amplitude/ns'])
+        self.assertIsNotNone(steps[0]['Perceived TR pk-pk (ns)'])
+        self.assertIsNotNone(steps[0]['Measured output pk-pk (ns)'])
 
     def test_legacy_mode_unchanged(self):
         """Without sweep events the legacy (bc-mode) verdict applies: no

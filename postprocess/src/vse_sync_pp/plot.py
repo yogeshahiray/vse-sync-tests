@@ -182,7 +182,7 @@ def plot_transfer_bandwidth(filename, tones, dc_gain_db, bandwidth_hz, uncertain
     gain target as a horizontal limit with the fitted DC gain marked
     against it (PERF-TBC003-R2).
     """
-    measured = [(tone['hz'], tone['gain/db']) for tone in tones if 'gain/db' in tone]
+    measured = [(tone['Frequency (Hz)'], tone['Gain (dB)']) for tone in tones if 'Gain (dB)' in tone]
 
     fig, ax = plt.subplots(1, constrained_layout=True)
     fig.set_size_inches(10, 6)
@@ -248,25 +248,25 @@ def plot_noise_transfer_offsets(filename, times, offsets, tones, title):
             label='measured time error (ns)')
     fitted_label_added = False
     for tone in tones:
-        start = tone.get('start/s', tone.get('start'))
+        start = tone.get('Start (s)', tone.get('start'))
         if start is None:
             continue
-        recovery = tone['recovery_s']
-        dwell = tone['dwell_s']
+        recovery = tone['Recovery (s)']
+        dwell = tone['Dwell (s)']
         excluded = 'error' in tone
         ax.axvspan(start, start + recovery, color='gray', alpha=0.08)
         ax.axvspan(start + recovery, start + recovery + dwell,
                    color='red' if excluded else 'green', alpha=0.12)
-        label = f"{tone['hz']:g} Hz" + (' (lock lost)' if excluded else '')
+        label = f"{tone['Frequency (Hz)']:g} Hz" + (' (lock lost)' if excluded else '')
         ax.annotate(label, (start + recovery + dwell / 2, 1.02),
                     xycoords=('data', 'axes fraction'), ha='center',
                     fontsize=8, rotation=45 if len(tones) > 8 else 0,
                     color='red' if excluded else 'black')
         if not excluded and 'amplitude/ns' in tone:
             t = np.linspace(start + recovery, start + recovery + dwell, 400)
-            y = (tone['dc/ns'] + tone['amplitude/ns']
-                 * np.sin(2.0 * np.pi * tone['hz'] * (t - start - recovery)
-                          + tone['fit-phase/rad']))
+            y = (tone['DC (ns)'] + tone['Fitted amplitude (ns)']
+                 * np.sin(2.0 * np.pi * tone['Frequency (Hz)'] * (t - start - recovery)
+                          + tone['Fit phase (rad)']))
             ax.plot(t, y, '-', color='darkorange', linewidth=1.2,
                     label='fitted tone' if not fitted_label_added else None)
             fitted_label_added = True
@@ -303,9 +303,9 @@ def plot_noise_transfer_phase(filename, times, offsets, tones, title):
     bins = np.linspace(0.0, 2.0 * np.pi, 73)  # 5 degrees per bin
     centers = np.degrees((bins[:-1] + bins[1:]) / 2.0)
     for ax, tone in zip(axes.flat, fitted):
-        start = tone['start/s'] + tone['recovery_s']
-        mask = (times >= start) & (times < start + tone['dwell_s'])
-        phase = (2.0 * np.pi * tone['hz'] * (times[mask] - start)) % (2.0 * np.pi)
+        start = tone['Start (s)'] + tone['Recovery (s)']
+        mask = (times >= start) & (times < start + tone['Dwell (s)'])
+        phase = (2.0 * np.pi * tone['Frequency (Hz)'] * (times[mask] - start)) % (2.0 * np.pi)
         idx = np.digitize(phase, bins) - 1
         averaged = np.full(len(centers), np.nan)
         for i in range(len(centers)):
@@ -315,10 +315,10 @@ def plot_noise_transfer_phase(filename, times, offsets, tones, title):
         ax.plot(centers, averaged, '.', color='steelblue',
                 label='measured (5° bins)')
         theta = np.linspace(0.0, 360.0, 200)
-        ax.plot(theta, tone['dc/ns'] + tone['amplitude/ns']
-                * np.sin(np.radians(theta) + tone['fit-phase/rad']),
+        ax.plot(theta, tone['DC (ns)'] + tone['Fitted amplitude (ns)']
+                * np.sin(np.radians(theta) + tone['Fit phase (rad)']),
                 '-', color='darkorange', label='fit')
-        ax.set_title(f"{tone['hz']:g} Hz", fontsize=10)
+        ax.set_title(f"{tone['Frequency (Hz)']:g} Hz", fontsize=10)
         ax.set_xlabel('tone phase (°)', fontsize=8)
         ax.set_ylabel('time error (ns)', fontsize=8)
         ax.tick_params(labelsize=7)
@@ -348,9 +348,9 @@ def plot_noise_tolerance_output(filename, times, offsets, steps, title):
             label='measured output time error (ns)')
     for step in steps:
         start = step['start/s']
-        dwell = step['dwell/s']
+        dwell = step['Dwell (s)']
         ax.axvspan(start, start + dwell, color='green', alpha=0.12)
-        label = f"{step['hz']:g} Hz @ {step['configured-peak/ns']:g} ns"
+        label = f"{step['Frequency (Hz)']:g} Hz @ {step['Configured peak (ns)']:g} ns"
         ax.annotate(label, (start + dwell / 2, 1.02),
                     xycoords=('data', 'axes fraction'), ha='center',
                     fontsize=8, rotation=45)
@@ -367,36 +367,111 @@ def plot_noise_tolerance_output(filename, times, offsets, steps, title):
 
 
 def plot_noise_tolerance_evidence(filename, steps, title):
-    """Compare each stimulus step's configured peak amplitude against its
-    measured upstream and downstream fitted amplitudes.
+    """Compare each stimulus step's configured peak-to-peak against the
+    fitted peak-to-peak of its tone in the perceived TR offset and in
+    the externally measured output.
 
-    The tolerance test's stimulus-evidence chart: the upstream series
-    measures the stimulus minus what the clock tracked, the downstream
-    capture what it tracked, so their magnitudes jointly reach the
-    configured amplitude at every frequency. `steps` is the per-step
-    record list (each with 'hz', 'configured-peak/ns',
-    'upstream-amplitude/ns' and 'downstream-amplitude/ns').
+    The tolerance test's stimulus-evidence chart. The perceived TR
+    offset is the SUT-internal, instantaneous master-minus-local-clock
+    difference its TR port reports each sync - not a measurement of the
+    input, but exactly the quantity the ptp-operator's in-spec
+    evaluation consumes. It is admissible as stimulus evidence despite
+    that: the local clock appears in it with the opposite sign to the
+    externally measured output (local-minus-reference), so the two
+    amplitudes sum to the applied stimulus (master-minus-reference) at
+    every frequency - the local clock cancels whatever the servo state.
+    The measured-output amplitudes are peak-to-peak values from the
+    G.8273.2 Amd. 2 appendix VI option 3 per-window least-squares fit,
+    which leaves the clock's own noise generation in the residual rather
+    than inflating the tone estimate. `steps` is the per-step record
+    list (each with 'hz', 'configured-peak-to-peak/ns',
+    'perceived-tr-pk-pk/ns' and 'measured-output-pk-pk/ns').
     """
     fig, ax = plt.subplots(1, constrained_layout=True)
     fig.set_size_inches(14, 6)
     x = np.arange(len(steps))
     width = 0.27
-    configured = [float(step['configured-peak/ns']) for step in steps]
-    upstream = [float(step.get('upstream-amplitude/ns') or 0.0) for step in steps]
-    downstream = [float(step.get('downstream-amplitude/ns') or 0.0) for step in steps]
+    configured = [float(step['Configured pk-pk (ns)']) for step in steps]
+    perceived = [float(step.get('Perceived TR pk-pk (ns)') or 0.0) for step in steps]
+    measured = [float(step.get('Measured output pk-pk (ns)') or 0.0) for step in steps]
     ax.bar(x - width, configured, width, color='gray',
-           label='configured peak (G.8271.1 limit)')
-    ax.bar(x, upstream, width, color='steelblue',
-           label='measured upstream (input-referred)')
-    ax.bar(x + width, downstream, width, color='darkorange',
-           label='measured downstream (output)')
+           label='configured peak-to-peak (G.8271.1 limit)')
+    ax.bar(x, perceived, width, color='steelblue',
+           label='perceived TR offset pk-pk (SUT-internal)')
+    ax.bar(x + width, measured, width, color='darkorange',
+           label='measured output pk-pk (external)')
     ax.set_xticks(x)
-    ax.set_xticklabels([f"{step['hz']:g}" for step in steps], fontsize=8)
+    ax.set_xticklabels([f"{step['Frequency (Hz)']:g}" for step in steps], fontsize=8)
     ax.set_xlabel('stimulus step frequency (Hz)')
-    ax.set_ylabel('amplitude (ns)')
+    ax.set_ylabel('peak-to-peak (ns)')
     ax.set_title(title)
     ax.grid(True, axis='y', alpha=0.3)
     ax.legend(fontsize=8)
+    plt.savefig(filename)
+    return fig, ax
+
+
+def plot_noise_tolerance_clock_class(filename, times, classes, steps, title):
+    """Plot the relayed clockClass through a noise tolerance sweep.
+
+    The single most direct visual evidence that the T-BC stayed locked:
+    a flat line at class 6 means no holdover entries; any dip to 135
+    (holdover) or 248 (freerun) is an alarm. The stimulus step
+    boundaries are marked so the reader can see which step (if any)
+    triggered a transition. `times`/`classes` are sweep-relative seconds
+    and the relayed clockClass values; `steps` is the per-step record
+    list (each with 'Start (s)' and 'Dwell (s)').
+    """
+    fig, ax = plt.subplots(1, constrained_layout=True)
+    fig.set_size_inches(14, 3.5)
+
+    # Draw the class as a step function
+    ax.step(times, classes, where='post', color='steelblue', linewidth=1.2,
+            label='relayed clockClass')
+
+    # Shade any region where the class left 6 (holdover/freerun)
+    bad = [i for i, c in enumerate(classes) if c != 6]
+    if bad:
+        # Find contiguous runs of non-6
+        runs = []
+        start = prev = bad[0]
+        for i in bad[1:]:
+            if i > prev + 1:
+                runs.append((start, prev))
+                start = i
+            prev = i
+        runs.append((start, prev))
+        for s, e in runs:
+            ax.axvspan(times[s], times[min(e + 1, len(times) - 1)],
+                       color='red', alpha=0.15,
+                       label='holdover/freerun' if s == bad[0] else None)
+
+    # Mark stimulus step boundaries (thin gray lines)
+    for i, step in enumerate(steps):
+        start = step.get('Start (s)', step.get('start/s'))
+        if start is None:
+            continue
+        ax.axvline(start, color='gray', alpha=0.2, linewidth=0.5)
+        if i % 2 == 0:  # label every other step to avoid crowding
+            dwell = step.get('Dwell (s)', step.get('dwell/s'))
+            hz = step.get('Frequency (Hz)', step.get('hz'))
+            ax.annotate(f"{hz:g}", (start + (dwell or 0) / 2, 0.95),
+                        xycoords=('data', 'axes fraction'), ha='center',
+                        fontsize=6, color='gray')
+
+    # Reference line at class 6
+    ax.axhline(6, color='green', alpha=0.3, linewidth=0.8)
+
+    ax.set_xlabel('time since sweep start (s)')
+    ax.set_ylabel('clock class')
+    ax.set_title(title)
+    ax.set_ylim(-10, 260)
+    ax.grid(True, alpha=0.3)
+    handles, labels = ax.get_legend_handles_labels()
+    deduplicated = dict(zip(labels, handles))
+    if deduplicated:
+        ax.legend(deduplicated.values(), deduplicated.keys(),
+                  loc='upper right', fontsize=8)
     plt.savefig(filename)
     return fig, ax
 

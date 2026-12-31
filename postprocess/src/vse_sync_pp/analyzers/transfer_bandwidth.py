@@ -154,38 +154,38 @@ class NoiseTransferBandwidthAnalyzer():
             & (self._announce.timestamp < end)]
         if announce.empty or (announce.clock_class != STATE_LOCKED).any():
             lock_loss = {
-                'hz': hz,
+                'Frequency (Hz)': hz,
                 'start': Analyzer._timestamp_from_dec(start),
                 'duration/s': round(float(announce.timestamp.max() - announce.timestamp.min()), 3)
                 if not announce.empty else 0.0,
                 'classes': sorted(int(c) for c in announce.clock_class.unique()),
             }
-            return {'hz': hz, 'error': 'T-BC lock lost during tone'}, lock_loss
+            return {'Frequency (Hz)': hz, 'error': 'T-BC lock lost during tone'}, lock_loss
         window = corrected[
             (corrected.timestamp >= start + recovery)
             & (corrected.timestamp < start + recovery + dwell)
         ]
         if len(window) < 4 or len(window) <= 2 * hz * dwell:
-            return {'hz': hz, 'error': 'insufficient samples'}, None
+            return {'Frequency (Hz)': hz, 'error': 'insufficient samples'}, None
         elapsed = window.timestamp - (start + recovery)
         phase = 2.0 * np.pi * hz * elapsed.to_numpy()
         design = np.column_stack((np.ones(len(window)), np.sin(phase), np.cos(phase)))
         coeff, _residuals, rank, _sv = np.linalg.lstsq(
             design, window.terror.to_numpy(dtype=float), rcond=None)
         if rank != 3:
-            return {'hz': hz, 'error': 'degenerate fit'}, None
+            return {'Frequency (Hz)': hz, 'error': 'degenerate fit'}, None
         amplitude = float(np.hypot(coeff[1], coeff[2]))
         return {
-            'hz': hz,
-            'amp_ns': amp_ns,
-            'recovery_s': recovery,
-            'dwell_s': dwell,
-            'start/s': round(start, 3),
-            'samples': len(window),
-            'dc/ns': round(float(coeff[0]), 3),
-            'amplitude/ns': round(amplitude, 3),
-            'gain/db': round(20.0 * np.log10(amplitude / amp_ns), 3),
-            'fit-phase/rad': round(float(np.arctan2(coeff[2], coeff[1])), 4),
+            'Frequency (Hz)': hz,
+            'Injected amplitude (ns)': amp_ns,
+            'Recovery (s)': recovery,
+            'Dwell (s)': dwell,
+            'Start (s)': round(start, 3),
+            'Samples': len(window),
+            'DC (ns)': round(float(coeff[0]), 3),
+            'Fitted amplitude (ns)': round(amplitude, 3),
+            'Gain (dB)': round(20.0 * np.log10(amplitude / amp_ns), 3),
+            'Fit phase (rad)': round(float(np.arctan2(coeff[2], coeff[1])), 4),
         }, None
 
     def _corrected(self):
@@ -236,13 +236,13 @@ class NoiseTransferBandwidthAnalyzer():
         """Return (f_low, f_high, f_3db) where the measured gains first cross
         the fitted G0 - 3 dB reference, or None if they never do"""
         reference = g0 - 3.0
-        ordered = sorted(tones, key=lambda tone: tone['hz'])
+        ordered = sorted(tones, key=lambda tone: tone['Frequency (Hz)'])
         for lower, upper in zip(ordered, ordered[1:]):
-            ga, gb = lower['gain/db'], upper['gain/db']
+            ga, gb = lower['Gain (dB)'], upper['Gain (dB)']
             if ga >= reference > gb:
-                la, lb = np.log10(lower['hz']), np.log10(upper['hz'])
+                la, lb = np.log10(lower['Frequency (Hz)']), np.log10(upper['Frequency (Hz)'])
                 frac = (reference - ga) / (gb - ga)
-                return lower['hz'], upper['hz'], float(10 ** (la + frac * (lb - la)))
+                return lower['Frequency (Hz)'], upper['Frequency (Hz)'], float(10 ** (la + frac * (lb - la)))
         return None
 
     def _uncertainty(self, freqs, gains_db):
@@ -306,23 +306,23 @@ class NoiseTransferBandwidthAnalyzer():
             return ("error", "no path delay measurements")
 
         tones = self._tone_fits(corrected)
-        fitted = [tone for tone in tones if 'gain/db' in tone]
+        fitted = [tone for tone in tones if 'Gain (dB)' in tone]
         if len(fitted) < self._min_tones:
             return ("error", f"insufficient valid tones ({len(fitted)} < {self._min_tones})")
 
-        freqs = np.array([tone['hz'] for tone in fitted])
-        gains_db = np.array([tone['gain/db'] for tone in fitted])
+        freqs = np.array([tone['Frequency (Hz)'] for tone in fitted])
+        gains_db = np.array([tone['Gain (dB)'] for tone in fitted])
         g0, fc = _fit_transfer(freqs, gains_db)
 
         self._shared_analysis = {
-            'frequency-grid/hz': [tone['hz'] for tone in tones],
-            'recovery/s': tones[0].get('recovery_s') if tones else None,
-            'dwell/s': [tone.get('dwell_s') for tone in tones],
-            'injected-amplitude/ns': tones[0].get('amp_ns') if tones else None,
-            'tones': tones,
-            'lock-loss/tones': getattr(self, '_lock_losses', []),
-            'fitted-dc-gain/db': round(g0, 3),
-            'fitted-bandwidth/hz': round(fc, 6),
+            'Frequency grid (Hz)': [tone['Frequency (Hz)'] for tone in tones],
+            'Recovery (s)': tones[0].get('Recovery (s)') if tones else None,
+            'Dwell per tone (s)': [tone.get('Dwell (s)') for tone in tones],
+            'Injected amplitude (ns)': tones[0].get('Injected amplitude (ns)') if tones else None,
+            'Tone fits': tones,
+            'Lock loss tones': getattr(self, '_lock_losses', []),
+            'Fitted DC gain (dB)': round(g0, 3),
+            'Fitted bandwidth (Hz)': round(fc, 6),
         }
 
         return g0, fc, tones, fitted, freqs, gains_db
@@ -349,10 +349,10 @@ class NoiseTransferBandwidthAnalyzer():
 
         self._analysis_extra = dict(self._shared_analysis)
         self._analysis_extra.update({
-            'target-window/hz': [self._min_bw, self._max_bw],
-            'interpolated-bandwidth/hz': round(f_interp, 6),
-            'resolution/hz': round(resolution, 6),
-            'uncertainty/hz': uncertainty,
+            'Target window (Hz)': [self._min_bw, self._max_bw],
+            'Interpolated bandwidth (Hz)': round(f_interp, 6),
+            'Resolution (Hz)': round(resolution, 6),
+            'Uncertainty (Hz)': uncertainty,
         })
 
         if resolution >= window:
@@ -371,13 +371,13 @@ class NoiseTransferBandwidthAnalyzer():
         self._timestamp = Analyzer._timestamp_from_dec(data.iloc[0].timestamp)
         self._duration = float(data.iloc[-1].timestamp - data.iloc[0].timestamp)
         analysis = {
-            'sweep_start': None,
-            'sweep_duration/s': None,
+            'Sweep start': None,
+            'Sweep duration (s)': None,
         }
         bounds = self._sweep_bounds()
         if bounds[0] != "error":
-            analysis['sweep_start'] = Analyzer._timestamp_from_dec(bounds[0])
-            analysis['sweep_duration/s'] = round(bounds[1] - bounds[0], 3)
+            analysis['Sweep start'] = Analyzer._timestamp_from_dec(bounds[0])
+            analysis['Sweep duration (s)'] = round(bounds[1] - bounds[0], 3)
         analysis.update(getattr(self, '_analysis_extra', {}))
         self._analysis = analysis
 
@@ -469,7 +469,7 @@ class NoiseTransferPassbandGainAnalyzer(NoiseTransferBandwidthAnalyzer):
         # G0 is only constrained by the data when tones sit well inside
         # the passband: below half the fitted corner the first-order
         # rolloff is under 1 dB, so those tones measure the DC gain.
-        passband = [tone for tone in fitted if tone['hz'] < fc / 2.0]
+        passband = [tone for tone in fitted if tone['Frequency (Hz)'] < fc / 2.0]
         if len(passband) < self._min_passband_tones:
             return ("error", "frequency grid provides no passband coverage "
                              f"({len(passband)} tones below the fitted corner)")
@@ -484,7 +484,7 @@ class NoiseTransferPassbandGainAnalyzer(NoiseTransferBandwidthAnalyzer):
         # configured value mirrors the reference implementation's
         # Calnex-derived default.
         if self._allowance:
-            input_pp = 2.0 * float(np.mean([tone['amp_ns'] for tone in passband]))
+            input_pp = 2.0 * float(np.mean([tone['Injected amplitude (ns)'] for tone in passband]))
             max_gain = float(20.0 * np.log10(
                 (input_pp * 10.0 ** (self._max_gain / 20.0) + self._allowance)
                 / input_pp))
@@ -496,14 +496,14 @@ class NoiseTransferPassbandGainAnalyzer(NoiseTransferBandwidthAnalyzer):
 
         self._analysis_extra = dict(self._shared_analysis)
         self._analysis_extra.update({
-            'max-passband-gain/db': self._max_gain,
-            'noise-allowance/ns': self._allowance,
-            'adjusted-max-passband-gain/db': round(max_gain, 3),
-            'fitted-passband-gain/db': round(g0, 3),
-            'uncertainty/db': uncertainty,
-            'passband-tones': [
-                {'hz': tone['hz'], 'gain/db': tone['gain/db']}
-                for tone in sorted(passband, key=lambda tone: tone['hz'])
+            'Clean max passband gain (dB)': self._max_gain,
+            'Noise allowance (ns)': self._allowance,
+            'Adjusted max passband gain (dB)': round(max_gain, 3),
+            'Fitted passband gain (dB)': round(g0, 3),
+            'Uncertainty (dB)': uncertainty,
+            'Passband tones': [
+                {'Frequency (Hz)': tone['Frequency (Hz)'], 'Gain (dB)': tone['Gain (dB)']}
+                for tone in sorted(passband, key=lambda tone: tone['Frequency (Hz)'])
             ],
         })
 

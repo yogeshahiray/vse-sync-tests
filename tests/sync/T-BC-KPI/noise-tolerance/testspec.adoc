@@ -66,15 +66,21 @@ and raises no alarm.
   sweep: cloud-event-proxy publishes only on state changes, so any event
   in the window is an alarm/state change
 * Verify (bc-tolerance mode) that the applied stimulus is evidenced by
-  measurement: each step's tone is fit on both the upstream series (the
-  input as seen at the receiving port) and the externally captured
-  downstream series (the T-BC's output), and their fitted amplitudes must
-  jointly reach a floor fraction of the configured amplitude. This works
-  at every frequency because the two measurements are complementary -
-  upstream measures the stimulus minus what the clock tracked, downstream
-  what it tracked - so their magnitudes sum to at least the stimulus (by
-  the triangle inequality), whatever the servo bandwidth
-* Record the SUT's own upstream time-error statistics across the run
+  analysis of both the SUT-internal perceived TR offset and the
+  externally measured output: each step's tone is fit on both series and
+  their fitted amplitudes must jointly reach a floor fraction of the
+  configured amplitude. The perceived TR offset is not a measurement of
+  the input - it is the instantaneous master-minus-local-clock
+  difference the TR port reports each sync, exactly the quantity the
+  ptp-operator's in-spec evaluation consumes - but it is admissible as
+  stimulus evidence because the local clock appears in it with the
+  opposite sign to the externally measured output (local-minus-reference),
+  so the two amplitudes sum to the applied stimulus
+  (master-minus-reference) at every frequency, whatever the servo
+  bandwidth. The external measurement alone cannot evidence the
+  high-frequency steps: the T-BC rejects them, leaving only 2-3 ns of
+  output against the monitor noise floor
+* Record the SUT's perceived TR offset statistics across the run
 * Record a downstream port's externally captured output time error across
   the run - this is not a pass/fail criterion (G.8273.2 sets no output
   limit under tolerance conditions), but clean output while the input is
@@ -109,8 +115,9 @@ and raises no alarm.
 3. (bc-tolerance) The T-BC is locked before the sweep starts, and every
    downstream Announce during the sweep carries clockClass 6
 4. (bc-tolerance) No CloudEvent is published during the sweep
-5. (bc-tolerance) Every stimulus step's complementary upstream/downstream
-   fitted amplitudes jointly reach the configured amplitude's evidence
+5. (bc-tolerance) Every stimulus step's fitted amplitudes in the
+   perceived TR offset and in the externally measured output jointly
+   reach the configured amplitude's evidence
    floor - otherwise the result is inconclusive: a tolerance test that
    does not evidence the noise it applied proves nothing about tolerance
 
@@ -142,7 +149,7 @@ and raises no alarm.
 
 == Reported results
 
-The analysis reports the SUT's own upstream time-error statistics, the
+The analysis reports the SUT's perceived TR offset statistics, the
 distinct master clock identities its BMCA selected during the run (an
 empty list in the normal case), a count of samples observed outside the
 locked state (and the first such occurrence, if any), and - when a

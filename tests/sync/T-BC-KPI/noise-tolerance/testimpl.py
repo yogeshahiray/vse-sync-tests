@@ -49,14 +49,14 @@ def refimpl(daemon_log, downstream_input=None, announce_input=None,
             encoding='utf-8'):
     """Execute test and return results."""
     (upstream_rows, master_events, downstream_rows, announce_rows,
-     cloud_event_rows, sweep_events) = load_tolerance_inputs(
+     cloud_event_rows, sweep_events, transition_rows) = load_tolerance_inputs(
         daemon_log, downstream_input, announce_input, cloud_input,
         sweep_input, offset_input, encoding=encoding)
 
     analyzer = NoiseToleranceAnalyzer(Config.from_yaml(CONFIG_PATH))
     analyzer.collect(upstream_rows, master_events, downstream_rows=downstream_rows,
                      announce_rows=announce_rows, cloud_event_rows=cloud_event_rows,
-                     sweep_events=sweep_events)
+                     sweep_events=sweep_events, transition_rows=transition_rows)
 
     with open(CONFIG_PATH, encoding='utf-8') as fid:
         display_name = yaml.safe_load(fid).get('display_name', '')

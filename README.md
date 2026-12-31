@@ -538,13 +538,16 @@ T-BC stays locked externally (every downstream Announce during the sweep
 carries clockClass 6 - a class change is a holdover entry), that no
 CloudEvent was published during the sweep (cloud-event-proxy publishes
 only on state changes, so any event is an alarm/state change), and that
-the applied stimulus is evidenced by measurement: each step's tone is fit
-on both the SUT's upstream series (the input as seen at the receiving
-port) and the externally captured downstream series (the output), whose
-fitted amplitudes must jointly reach the configured amplitude - they
-measure complementary parts of the stimulus, so their magnitudes sum to
-at least it whatever the servo bandwidth. The per-step configured and
-measured amplitudes, and charts of the output time error through the
+the applied stimulus is evidenced by analysis of both series: each
+step's tone is fit on the SUT-internal perceived TR offset (the
+instantaneous master-minus-local-clock difference its TR port reports
+each sync - not a measurement of the input, but exactly what the
+controller's in-spec evaluation consumes) and on the externally
+measured output, whose fitted amplitudes must jointly reach the
+configured amplitude - the local clock appears in the two series with
+opposite signs, so their sum equals the applied stimulus at every
+frequency, whatever the servo bandwidth. The per-step configured and
+fitted amplitudes, and charts of the output time error through the
 sweep and the per-step stimulus evidence, are recorded with the result.
 Like the other noise modes it requires `JUMPHOST_IP` and cannot be
 combined with the regular T-BC KPI tests (the deliberate input

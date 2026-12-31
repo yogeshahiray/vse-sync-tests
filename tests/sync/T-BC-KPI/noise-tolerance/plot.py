@@ -19,6 +19,7 @@ from vse_sync_pp.analyzers.noise_tolerance import NoiseToleranceAnalyzer
 from vse_sync_pp.plot import (
     plot_noise_tolerance_output,
     plot_noise_tolerance_evidence,
+    plot_noise_tolerance_clock_class,
 )
 
 from noise_transfer_inputs import load_tolerance_inputs
@@ -59,7 +60,7 @@ def main():
     args = aparser.parse_args()
 
     (upstream_rows, master_events, downstream_rows, announce_rows,
-     cloud_event_rows, sweep_events) = load_tolerance_inputs(
+     cloud_event_rows, sweep_events, _transition_rows) = load_tolerance_inputs(
         args.daemon_log, args.downstream_input, args.announce_input,
         args.cloud_input, args.sweep_input, args.offset_input)
 
@@ -70,7 +71,7 @@ def main():
     # Touch the verdict first: the stimulus fits are computed on demand.
     analyzer.result
     analysis = analyzer.analysis or {}
-    steps = (analysis.get('stimulus') or {}).get('steps') or []
+    steps = analysis.get('Stimulus evidence per step') or []
 
     tones = sorted(
         (event for event in sweep_events if event.get('event') == 'tone'),
@@ -82,11 +83,12 @@ def main():
     merged = [
         {
             'start/s': float(tone['epoch']) - sweep_start,
-            'dwell/s': step['dwell/s'],
-            'hz': step['hz'],
-            'configured-peak/ns': step['configured-peak/ns'],
-            'upstream-amplitude/ns': step.get('upstream-amplitude/ns'),
-            'downstream-amplitude/ns': step.get('downstream-amplitude/ns'),
+            'Dwell (s)': step['Dwell (s)'],
+            'Frequency (Hz)': step['Frequency (Hz)'],
+            'Configured peak (ns)': step['Configured peak (ns)'],
+            'Configured pk-pk (ns)': step['Configured pk-pk (ns)'],
+            'Perceived TR pk-pk (ns)': step.get('Perceived TR pk-pk (ns)'),
+            'Measured output pk-pk (ns)': step.get('Measured output pk-pk (ns)'),
         }
         for tone, step in zip(tones, steps)
     ]
@@ -124,9 +126,23 @@ def main():
         output = f'{args.prefix}{suffix}-stimulus.png'
         plot_noise_tolerance_evidence(
             output, merged,
-            title="Applied stimulus vs measured amplitudes per step",
+            title="Applied stimulus vs perceived and measured peak-to-peak per step",
         )
         items.append({'path': output, 'title': "Stimulus evidence per step"})
+
+    # The clock class vs. time chart: the single most direct visual
+    # evidence that the T-BC stayed locked through the sweep. A flat line
+    # at class 6 means no holdovers; any dip to 135 or 248 is an alarm.
+    if announce_rows and sweep_start is not None:
+        output = f'{args.prefix}{suffix}-clock-class.png'
+        times = [float(row.timestamp) - sweep_start for row in announce_rows]
+        classes = [int(row.clock_class) for row in announce_rows]
+        plot_noise_tolerance_clock_class(
+            output, times, classes, merged,
+            title="Relayed clockClass through the tolerance sweep "
+                  "(flat at 6 = no holdovers)",
+        )
+        items.append({'path': output, 'title': "Relayed clockClass through the sweep"})
 
     # Python exits with error code 1 on EPIPE
     if not print_loj(items):

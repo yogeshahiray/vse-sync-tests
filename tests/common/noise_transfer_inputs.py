@@ -15,6 +15,7 @@ plot.py import it without path tricks.
 """
 
 import json
+import re
 from decimal import Decimal
 
 from vse_sync_pp.common import open_input
@@ -59,9 +60,12 @@ def load_tolerance_inputs(daemon_log, downstream_input=None, announce_input=None
                           encoding='utf-8'):
     """Parse the bc-tolerance input files into analyzer-ready rows/events.
 
-    The SUT's own daemon log is parsed twice, with two different parsers:
-    once for its upstream-facing port's time-error/state series, and once
-    for its BMCA best-master-clock selection events. The jumphost's
+    The SUT's own daemon log is parsed three times, with three different
+    parsers: once for its upstream-facing port's time-error/state series,
+    once for its BMCA best-master-clock selection events, and once for
+    the daemon's own state-machine transitions (BC FSM and IPC event
+    messages - the "cloud event triggers" the reviewer asked to see
+    reported alongside the externally observed evidence). The jumphost's
     downstream monitor log provides the externally captured output series
     (its CLOCK_MONOTONIC timestamps aligned onto the wall-clock timeline
     via the epoch offset, when the offset file is given); the Announce
@@ -74,6 +78,8 @@ def load_tolerance_inputs(daemon_log, downstream_input=None, announce_input=None
         upstream_rows = list(TimeErrorParser().parse(fid))
     with open_input(daemon_log, encoding=encoding) as fid:
         master_events = list(SelectedMasterParser().parse(fid))
+    with open_input(daemon_log, encoding=encoding) as fid:
+        transition_rows = _parse_daemon_transitions(fid)
 
     downstream_rows = ()
     if downstream_input:
@@ -107,4 +113,48 @@ def load_tolerance_inputs(daemon_log, downstream_input=None, announce_input=None
                     sweep_events.append(json.loads(line))
 
     return (upstream_rows, master_events, downstream_rows, announce_rows,
-            cloud_event_rows, sweep_events)
+            cloud_event_rows, sweep_events, transition_rows)
+
+
+# The daemon's own state-machine transitions, from its klog-timestamped
+# lines: the BC FSM transitions (tbc.go) and the IPC messages it sends to
+# the cloud-event-proxy (cache.go) - the "cloud event triggers" that
+# show the daemon's internal view of what happened, complementing the
+# externally observed Announce clockClass and published CloudEvents.
+_TRANSITION_RE = re.compile(
+    r'I(\d{2})(\d{2}) (\d{2}):(\d{2}):(\d{2})\.(\d+).*?'
+    r'(?:tbc\.go:\d+\] BC FSM: (\S+) to (\S+)'
+    r'|cache\.go:\d+\] Sending IPC message type=(\S+) profile=\S+ iface=\S* value \{([^}]*)\})')
+
+
+def _parse_daemon_transitions(fid, year=None):
+    """Parse BC FSM transitions and IPC event messages from the daemon log.
+
+    Returns a list of (epoch, kind, detail) tuples, where `kind` is
+    'fsm' for BC FSM transitions (detail = "FROM to TO") or 'ipc' for
+    IPC messages (detail = "type=TYPE value=VALUE"). The klog timestamps
+    (MMDD HH:MM:SS.ffffff, no year) are converted to epoch using the
+    current year, or the provided `year`.
+    """
+    import datetime
+    if year is None:
+        year = datetime.datetime.now(datetime.timezone.utc).year
+    rows = []
+    for line in fid:
+        m = _TRANSITION_RE.search(line)
+        if not m:
+            continue
+        month, day = int(m.group(1)), int(m.group(2))
+        h, mi, s = int(m.group(3)), int(m.group(4)), int(m.group(5))
+        us = int(m.group(6).ljust(6, '0')[:6])
+        try:
+            ts = datetime.datetime(year, month, day, h, mi, s, us,
+                                   tzinfo=datetime.timezone.utc)
+            epoch = Decimal(str(ts.timestamp()))
+        except ValueError:
+            continue
+        if m.group(7):  # FSM transition
+            rows.append((epoch, 'fsm', f"{m.group(7)} to {m.group(8)}"))
+        elif m.group(9):  # IPC message
+            rows.append((epoch, 'ipc', f"type={m.group(9)} value={m.group(10)}"))
+    return rows

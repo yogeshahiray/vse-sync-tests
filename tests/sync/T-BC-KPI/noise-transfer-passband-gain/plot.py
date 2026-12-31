@@ -52,15 +52,15 @@ def main():
     analysis = analyzer.analysis or {}
     # The verdict's limit is the Table VI.4 allowance-adjusted one; draw
     # the clean limit alongside it when they differ.
-    adjusted = analysis.get('adjusted-max-passband-gain/db', limit)
-    clean = analysis.get('max-passband-gain/db', limit)
+    adjusted = analysis.get('Adjusted max passband gain (dB)', limit)
+    clean = analysis.get('Clean max passband gain (dB)', limit)
 
     output = f'{args.prefix}.png'
     plot_transfer_bandwidth(
         output,
-        analysis.get('tones') or [],
-        analysis.get('fitted-dc-gain/db'),
-        analysis.get('fitted-bandwidth/hz'),
+        analysis.get('Tone fits') or [],
+        analysis.get('Fitted DC gain (dB)'),
+        analysis.get('Fitted bandwidth (Hz)'),
         None,
         None,
         title="T-BC noise transfer passband gain (externally measured)",

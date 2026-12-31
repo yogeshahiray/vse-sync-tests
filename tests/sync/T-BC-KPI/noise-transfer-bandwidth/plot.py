@@ -69,15 +69,15 @@ def main():
     prefix = f'{args.prefix}-{iface}' if iface else args.prefix
 
     # Chart 1: the transfer characteristic (the verdict's evidence).
-    bandwidth = analysis.get('fitted-bandwidth/hz')
+    bandwidth = analysis.get('Fitted bandwidth (Hz)')
     output = f'{prefix}-transfer.png'
     if bandwidth is not None:
         plot_transfer_bandwidth(
             output,
-            analysis.get('tones') or [],
-            analysis.get('fitted-dc-gain/db', 0.0),
+            analysis.get('Tone fits') or [],
+            analysis.get('Fitted DC gain (dB)', 0.0),
             bandwidth,
-            analysis.get('uncertainty/hz'),
+            analysis.get('Uncertainty (Hz)'),
             window,
             title="T-BC noise transfer bandwidth (externally measured)",
         )

@@ -176,14 +176,14 @@ class TestNoiseTransferBandwidthAnalyzer(TestCase):
         self.assertTrue(analyzer.result)
         self.assertIsNone(analyzer.reason)
         analysis = analyzer.analysis
-        excluded = [tone for tone in analysis['tones']
+        excluded = [tone for tone in analysis['Tone fits']
                     if tone.get('error') == 'T-BC lock lost during tone']
-        self.assertEqual([tone['hz'] for tone in excluded], [0.2])
-        self.assertEqual(len(analysis['lock-loss/tones']), 1)
-        self.assertEqual(analysis['lock-loss/tones'][0]['hz'], 0.2)
+        self.assertEqual([tone['Frequency (Hz)'] for tone in excluded], [0.2])
+        self.assertEqual(len(analysis['Lock loss tones']), 1)
+        self.assertEqual(analysis['Lock loss tones'][0]['Frequency (Hz)'], 0.2)
         # 10 locked tones still fitted, including points above the crossing
         self.assertEqual(
-            len([tone for tone in analysis['tones'] if 'gain/db' in tone]),
+            len([tone for tone in analysis['Tone fits'] if 'Gain (dB)' in tone]),
             len(TONES) - 1)
 
     def test_lost_lock_on_all_high_tones_still_resolves(self):
@@ -208,11 +208,11 @@ class TestNoiseTransferBandwidthAnalyzer(TestCase):
         analyzer.collect(announce, monitor_rows(events, 0.07), events)
         self.assertTrue(analyzer.result)
         analysis = analyzer.analysis
-        excluded = {tone['hz'] for tone in analysis['tones']
+        excluded = {tone['Frequency (Hz)'] for tone in analysis['Tone fits']
                     if tone.get('error') == 'T-BC lock lost during tone'}
         self.assertEqual(excluded, {0.2, 0.3})
         # 0.16 Hz and below still bracket the ~0.07 Hz crossing
-        self.assertLess(analysis['resolution/hz'], 0.05)
+        self.assertLess(analysis['Resolution (Hz)'], 0.05)
 
     def test_lost_lock_below_min_tones_is_error(self):
         """Lock loss excluding so many tones that fewer than min-tones
@@ -249,13 +249,13 @@ class TestNoiseTransferBandwidthAnalyzer(TestCase):
             self.assertTrue(analyzer.result, f"fc={fc}")
             self.assertIsNone(analyzer.reason)
             analysis = analyzer.analysis
-            fitted = analysis['fitted-bandwidth/hz']
+            fitted = analysis['Fitted bandwidth (Hz)']
             self.assertAlmostEqual(fitted, fc, delta=fc * 0.15)
             self.assertAlmostEqual(
-                analysis['interpolated-bandwidth/hz'], fc, delta=fc * 0.25)
-            self.assertLess(analysis['uncertainty/hz'], 0.05)
-            self.assertEqual(len(analysis['tones']), len(TONES))
-            self.assertEqual(len(analysis['frequency-grid/hz']), len(TONES))
+                analysis['Interpolated bandwidth (Hz)'], fc, delta=fc * 0.25)
+            self.assertLess(analysis['Uncertainty (Hz)'], 0.05)
+            self.assertEqual(len(analysis['Tone fits']), len(TONES))
+            self.assertEqual(len(analysis['Frequency grid (Hz)']), len(TONES))
 
     def test_bandwidth_below_window_fails(self):
         """A -3 dB bandwidth below the window fails"""
@@ -338,12 +338,12 @@ class TestNoiseTransferPassbandGainAnalyzer(TestCase):
         self.assertTrue(analyzer.result)
         self.assertIsNone(analyzer.reason)
         analysis = analyzer.analysis
-        self.assertLess(analysis['fitted-passband-gain/db'], 0.1)
-        self.assertLess(analysis['uncertainty/db'], 0.1)
+        self.assertLess(analysis['Fitted passband gain (dB)'], 0.1)
+        self.assertLess(analysis['Uncertainty (dB)'], 0.1)
         # Passband tones: below half the fitted corner
-        corner = analysis['fitted-bandwidth/hz']
-        self.assertTrue(all(t['hz'] < corner / 2 for t in analysis['passband-tones']))
-        self.assertGreaterEqual(len(analysis['passband-tones']), 2)
+        corner = analysis['Fitted bandwidth (Hz)']
+        self.assertTrue(all(t['Frequency (Hz)'] < corner / 2 for t in analysis['Passband tones']))
+        self.assertGreaterEqual(len(analysis['Passband tones']), 2)
 
     def test_amplifying_passband_fails(self):
         """A passband gain above the target fails: the T-BC amplifies
@@ -351,7 +351,7 @@ class TestNoiseTransferPassbandGainAnalyzer(TestCase):
         analyzer = self.analyze(sweep_events(TONES), 0.07, amp_ns=105.0)
         self.assertFalse(analyzer.result)
         self.assertEqual(analyzer.reason, "passband gain exceeds target")
-        self.assertGreater(analyzer.analysis['fitted-passband-gain/db'], 0.1)
+        self.assertGreater(analyzer.analysis['Fitted passband gain (dB)'], 0.1)
 
     def test_noise_allowance_widens_the_target(self):
         """Table VI.4's noise allowance N widens the amplitude limit the
@@ -364,22 +364,22 @@ class TestNoiseTransferPassbandGainAnalyzer(TestCase):
         self.assertTrue(analyzer.result, analyzer.reason)
         self.assertIsNone(analyzer.reason)
         analysis = analyzer.analysis
-        self.assertEqual(analysis['noise-allowance/ns'], 10)
-        self.assertEqual(analysis['max-passband-gain/db'], 0.1)
-        self.assertAlmostEqual(analysis['adjusted-max-passband-gain/db'],
+        self.assertEqual(analysis['Noise allowance (ns)'], 10)
+        self.assertEqual(analysis['Clean max passband gain (dB)'], 0.1)
+        self.assertAlmostEqual(analysis['Adjusted max passband gain (dB)'],
                                0.518, places=2)
-        self.assertGreater(analysis['fitted-passband-gain/db'],
-                           analysis['max-passband-gain/db'])
-        self.assertLess(analysis['fitted-passband-gain/db'],
-                        analysis['adjusted-max-passband-gain/db'])
+        self.assertGreater(analysis['Fitted passband gain (dB)'],
+                           analysis['Clean max passband gain (dB)'])
+        self.assertLess(analysis['Fitted passband gain (dB)'],
+                        analysis['Adjusted max passband gain (dB)'])
 
     def test_noise_allowance_default_is_clean(self):
         """Without the noise-allowance parameter the clean target applies
         (backward compatible), and the analysis records the allowance"""
         analyzer = self.analyze(sweep_events(TONES), 0.07, amp_ns=105.0)
         self.assertFalse(analyzer.result)
-        self.assertEqual(analyzer.analysis['noise-allowance/ns'], 0)
-        self.assertEqual(analyzer.analysis['adjusted-max-passband-gain/db'], 0.1)
+        self.assertEqual(analyzer.analysis['Noise allowance (ns)'], 0)
+        self.assertEqual(analyzer.analysis['Adjusted max passband gain (dB)'], 0.1)
 
     def test_allowance_cannot_rescue_everything(self):
         """An amplification beyond even the adjusted target still fails:

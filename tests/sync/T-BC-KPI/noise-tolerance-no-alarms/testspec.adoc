@@ -55,10 +55,11 @@ not enter holdover.
 * Verify the SUT's BMCA does not reselect a different upstream master
   clock during the observation period - `openshift_ptp_interface_role` /
   reference selection, proxied from BMCA master-selection events
-* Verify the applied stimulus is evidenced by measurement (as in R1):
-  each step's complementary upstream/downstream fitted amplitudes must
+* Verify the applied stimulus is evidenced by analysis of both series
+  (as in R1): each step's fitted amplitudes in the SUT-internal
+  perceived TR offset and in the externally measured output must
   jointly reach a floor fraction of the configured amplitude
-* Record the SUT's own upstream time-error statistics and each
+* Record the SUT's perceived TR offset statistics and each
   downstream port's externally captured output time error across the
   run - not a pass/fail criterion (G.8273.2 clause 7.2 sets no output
   limit under tolerance conditions)
@@ -90,8 +91,9 @@ not enter holdover.
 3. No CloudEvent is published during the sweep
 4. The SUT's BMCA does not reselect a different upstream master clock
    during the observation period
-5. Every stimulus step's complementary upstream/downstream fitted
-   amplitudes jointly reach the configured amplitude's evidence floor -
+5. Every stimulus step's fitted amplitudes in the perceived TR offset
+   and in the externally measured output jointly reach the configured
+   amplitude's evidence floor -
    otherwise the result is inconclusive: a tolerance test that does not
    evidence the noise it applied proves nothing about tolerance
 
